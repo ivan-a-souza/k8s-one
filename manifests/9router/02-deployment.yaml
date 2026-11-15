@@ -1,0 +1,108 @@
+# 9Router — AI router/agregador (imagem OFICIAL) no ns `platform`.
+#
+# Migrado do host debian (npm global, ~/.9router) para o cluster em
+# 15/11/2026, preservando estado/configurações existentes.
+#
+# Estado: PVC 9router-data montado em /app/data (= DATA_DIR da imagem).
+# ⚠️ NÃO é /app/data-home: medido, ver comentário em 01-pvc.yaml.
+#
+# Usuário: o entrypoint da imagem (`/entrypoint.sh`) faz
+#   chown -R node:node /app/data /app/data-home && exec su-exec node "$@"
+# portanto PRECISA de root + CAP_CHOWN/CAP_SETUID/CAP_SETGID. Rodar como
+# non-root quebra o entrypoint (o chown falha e o su-exec não consegue trocar
+# para `node`). Mantemos root com o mínimo de capabilities.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: 9router
+  namespace: platform
+  labels:
+    app: 9router
+spec:
+  replicas: 1
+  # Recreate: o PVC é ReadWriteOnce e o nó é único (mesmo raciocínio de
+  # n8n/postgres/odoo). RollingUpdate tentaria subir um 2º pod no mesmo volume.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: 9router
+  template:
+    metadata:
+      labels:
+        app: 9router
+    spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: 9router
+          # Pinned por digest: `latest` é a única tag publicada e mudaria
+          # silenciosamente a cada resync. Digest fixa o artefato testado
+          # (mesma imagem que rodou em decolua/9router:latest em 15/11/2026).
+          image: decolua/9router@sha256:12086f97857f784ab7762e95595f70d71279a7a60c800af0f100183e8da7ea36
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 20128
+              protocol: TCP
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: PORT
+              value: "20128"
+            - name: HOSTNAME
+              value: "0.0.0.0"
+            - name: DATA_DIR
+              value: /app/data
+            - name: NEXT_TELEMETRY_DISABLED
+              value: "1"
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add:
+                - CHOWN
+                - DAC_OVERRIDE
+                - SETUID
+                - SETGID
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+          # Probes com folga: neste host os pods disputam CPU/RAM com o desktop
+          # inteiro e timeout curto gera falso "Unhealthy" em massa.
+          startupProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              # Next.js 16 + node: pico observado ao subir o container no host
+              # ficou abaixo de 1 Gi; teto com folga sem estrangular o nó.
+              cpu: "1"
+              memory: 2Gi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: 9router-data

@@ -1,0 +1,36 @@
+# Argo CD Application do 9router — AI router/agregador no ns `platform`.
+#
+# Fonte: o PRÓPRIO repo GitOps (k8s-one), caminho manifests/9router (com
+# kustomization.yaml; o Argo detecta kustomize sozinho). Mesmo padrão de
+# n8n/odoo/vaultwarden/postgres.
+#
+# Migra o 9router que rodava no host debian (npm global, ~/.9router). O estado
+# vai no PVC `9router-data` (montado em /app/data). Seed inicial feito por
+# script (scripts/) uma única vez — o Argo NUNCA toca no conteúdo do PVC.
+#
+# Sem segredos no repo: as credenciais dos providers ficam dentro do
+# data.sqlite do próprio 9router (volume), não em Secret do cluster.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: 9router
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ivan-a-souza/k8s-one.git
+    targetRevision: main
+    path: manifests/9router
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: platform
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      # O ns `platform` já existe; CreateNamespace é idempotente e mantém o ns
+      # fora do tracking deste app (protege o PVC do 9router).
+      - CreateNamespace=true

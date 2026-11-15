@@ -1,0 +1,42 @@
+# Ingress do 9router em https://9router.lan (interno, mkcert).
+#
+# O cluster não tem IngressClass: roteia pela annotation
+# haproxy.org/ingress.class, igual ao resto do repositório.
+#
+# DNS: o AdGuard responde hosts por rewrite POR HOST (não existe curinga
+# *.lan) — é necessário o rewrite `9router.lan -> 192.168.1.20`. Dentro do
+# cluster, a linha de hosts do CoreDNS cobre.
+#
+# O 9router tem autenticação PRÓPRIA (apiKeys na tabela do sqlite): o Ingress
+# não adiciona gate de SSO. Quem chamar /v1/* sem token recebe 401 do próprio
+# app. Não colocamos oauth2-proxy na frente porque isso quebraria clientes
+# OpenAI-compatible (Bearer token, não sessão de navegador).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: 9router
+  namespace: platform
+  annotations:
+    haproxy.org/ingress.class: haproxy
+    haproxy.org/ssl-cert-namespace: platform
+    haproxy.org/ssl-cert: 9router-tls
+    # Respostas do 9router podem ser longas (streaming de completion):
+    # folga nos timeouts, como no n8n.
+    haproxy.org/timeout-server: "300s"
+    haproxy.org/timeout-client: "300s"
+spec:
+  tls:
+    - hosts:
+        - 9router.lan
+      secretName: 9router-tls
+  rules:
+    - host: 9router.lan
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: 9router
+                port:
+                  number: 80

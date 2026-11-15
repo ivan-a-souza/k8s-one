@@ -1,0 +1,21 @@
+# Service interno do 9router. O Ingress aponta para cá.
+#
+# A porta do container é 20128 (ExposedPorts da imagem); expomos 80 no
+# Service para ficar igual ao resto do repositório (o Ingress referencia 80
+# na maioria dos apps, exceto o litellm que usa 4000 direto).
+apiVersion: v1
+kind: Service
+metadata:
+  name: 9router
+  namespace: platform
+  labels:
+    app: 9router
+spec:
+  type: ClusterIP
+  selector:
+    app: 9router
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

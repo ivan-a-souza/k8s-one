@@ -22,6 +22,68 @@ spec:
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsUser: 0
+      # Upstreams/bootstrap/timeouts do AdGuard vivem SÓ no PVC (AdGuardHome.yaml),
+      # que não é versionado. Este init roda a cada boot, com o AdGuard parado
+      # (strategy: Recreate) e reaplica o bloco `dns` de forma idempotente — assim
+      # a config fica declarativa no repo. Cobre:
+      #   - upstream redundante (3 provedores DoH/DoT) em vez de só o AdGuard DNS;
+      #   - bootstrap IPv4-first (os IPv6 do Quad9 atrasavam o primeiro lookup);
+      #   - timeouts menores p/ failover mais rápido.
+      # Trade-off: o yq reescreve o YAML do PVC (perde formatação; sem impacto
+      # funcional) e uma edição pela UI volta ao definido aqui no próximo restart.
+      #
+      # Também mantém as entradas de `rewrites` (o AdGuard NÃO faz curinga
+      # `*.lan`: cada host precisa da própria linha). O bloco é reescrito por
+      # inteiro a cada boot, deduplicado por domínio — a UI não é fonte de
+      # verdade para nenhum destes nomes.
+      initContainers:
+        - name: dns-overrides
+          image: mikefarah/yq:4.54.1
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              f=/opt/adguardhome/conf/AdGuardHome.yaml
+              # Primeiro boot: o AdGuard ainda vai criar o arquivo no wizard.
+              if [ ! -f "$f" ]; then
+                echo "AdGuardHome.yaml ausente (primeiro boot) — nada a fazer"
+                exit 0
+              fi
+              yq -i '
+                .dns.upstream_dns    = ["https://dns.adguard-dns.com/dns-query",
+                                        "https://dns.google/dns-query",
+                                        "https://cloudflare-dns.com/dns-query",
+                                        "tls://1.1.1.1"] |
+                .dns.bootstrap_dns   = ["1.1.1.1","8.8.8.8","9.9.9.10","149.112.112.10"] |
+                .dns.fallback_dns    = ["9.9.9.10","149.112.112.10","8.8.8.8","1.1.1.1"] |
+                .dns.upstream_timeout = "5s" |
+                .dns.fastest_timeout  = "1s"
+              ' "$f"
+
+              # Rewrites dos hosts `.lan` -> a máquina que publica as portas
+              # 80/443 do ingress (debian, 192.168.1.20). Preserva qualquer
+              # entrada que não esteja na lista abaixo.
+              yq -i '
+                  ([
+                  {"domain": "dns.lan",     "answer": "192.168.1.20"},
+                  {"domain": "router.lan",  "answer": "192.168.1.1"},
+                  {"domain": "headlamp.lan","answer": "192.168.1.20"},
+                  {"domain": "argocd.lan",  "answer": "192.168.1.20"},
+                  {"domain": "ceph.lan",    "answer": "192.168.1.20"},
+                  {"domain": "grafana.lan", "answer": "192.168.1.20"},
+                  {"domain": "authentik.lan","answer": "192.168.1.20"},
+                  {"domain": "litellm.lan", "answer": "192.168.1.20"},
+                  {"domain": "9router.lan", "answer": "192.168.1.20"},
+                  {"domain": "odoo.lan",    "answer": "192.168.1.20"},
+                  {"domain": "phoenix.lan", "answer": "192.168.1.20"}
+                  ] | map(.enabled = true)) as $managed
+                  | .filtering.rewrites = (($managed | map(.domain)) as $names
+                      | [(.filtering.rewrites // [])[] | select(.domain as $d | ($names | contains([$d]) | not))] + $managed)
+              ' "$f"
+          volumeMounts:
+            - name: conf
+              mountPath: /opt/adguardhome/conf
       containers:
         - name: adguard
           image: adguard/adguardhome:v0.107.79
@@ -74,26 +136,3 @@ spec:
         - name: work
           persistentVolumeClaim:
             claimName: adguard-work-fs
-      # AdGuard mantém a configuração no PVC, fora do Git. Este init preserva
-      # os rewrites existentes e reconcilia phoenix.lan a cada reinício.
-      initContainers:
-        - name: phoenix-dns-rewrite
-          image: mikefarah/yq:4.54.1
-          command:
-            - sh
-            - -c
-            - |
-              set -eu
-              f=/opt/adguardhome/conf/AdGuardHome.yaml
-              if [ ! -f "$f" ]; then
-                echo "AdGuardHome.yaml ausente (primeiro boot) — nada a fazer"
-                exit 0
-              fi
-              yq -i '
-                .dns.rewrites = ((.dns.rewrites // [])
-                  | map(select(.domain != "phoenix.lan"))
-                  + [{"domain":"phoenix.lan", "answer":"192.168.1.20", "enabled":true}])
-              ' "$f"
-          volumeMounts:
-            - name: conf
-              mountPath: /opt/adguardhome/conf

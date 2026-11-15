@@ -1,0 +1,30 @@
+# 9Router — diretório de estado.
+#
+# ✅ DESCOBERTA MEDIDA (15/11/2026): o estado do 9router vive em
+# DATA_DIR=/app/data — NÃO em /app/data-home.
+#   - A imagem declara HOME=/root e /root/.9router -> /app/data-home (symlink),
+#     mas quem grava `db/data.sqlite`, `auth/cli-secret` e `jwt-secret` é
+#     DATA_DIR. Confirmado rodando a imagem com os dois diretórios montados:
+#     com o estado em /app/data-home o app subiu VAZIO e devolveu 401
+#     (sem as apiKeys); movendo o estado para /app/data ele listou os modelos
+#     e o combo `free` atendeu normalmente.
+#
+# ⚠️ Portanto o PVC monta em /app/data. Montar só /app/data-home é o erro
+# que faz a migração "funcionar" e perder todas as configurações.
+#
+# Prune=false,Delete=false: sem isto o prune do Argo CD (automated.prune=true)
+# apagaria o volume. Mesmo padrão de n8n/vaultwarden/postgres.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: 9router-data
+  namespace: platform
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi

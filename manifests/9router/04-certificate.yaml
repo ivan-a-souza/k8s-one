@@ -1,0 +1,15 @@
+# Certificado interno do 9router (mkcert/local-ca), servido pelo HAProxy.
+# Mesmo padrão de n8n/argocd/vaultwarden.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: 9router
+  namespace: platform
+spec:
+  secretName: 9router-tls
+  issuerRef:
+    name: local-ca
+    kind: ClusterIssuer
+  commonName: 9router.lan
+  dnsNames:
+    - 9router.lan
