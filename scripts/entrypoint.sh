@@ -39,6 +39,47 @@ SHUTTING_DOWN=0
 log()  { echo "[k8s-one] $(date -u '+%H:%M:%S') $*"; }
 die()  { log "FATAL: $*"; exit 1; }
 
+# ── Logs por componente ──────────────────────────────────────────────────
+# Cada processo do control plane escreve em $LOG_DIR/<nome>.log, e o log do
+# boot anterior fica como .prev. Motivo (2026-11-29): o kube-controller-manager
+# morreu no boot SEM imprimir uma linha — sem arquivo por componente não havia
+# nada para olhar, e o cluster ficou dias sem reconciliação/GC/Endpoints.
+LOG_DIR=/var/log/k8s-one
+
+component_log() { # $1 = nome; imprime o path do log desta sessão
+  local f="$LOG_DIR/$1.log"
+  [ -f "$f" ] && mv -f "$f" "$f.prev"
+  printf '%s\n' "$f"
+}
+
+# A imagem runtime não tem ps/pgrep: a única forma de checar é varrer /proc.
+process_alive() { # $1 = argv[0] exato do processo
+  local p
+  for p in /proc/[0-9]*; do
+    [ -r "$p/cmdline" ] || continue
+    [ "$(tr '\0' '\n' < "$p/cmdline" 2>/dev/null | head -1)" = "$1" ] && return 0
+  done
+  return 1
+}
+# apply_or_die: erro de apply ABORTA o boot (antes, `| tail -N` + `|| true`
+# faziam o cluster anunciar "READY" independentemente do que falhou).
+apply_or_die() { # $1 = descrição; resto = comando
+  local desc=$1; shift
+  if "$@" >> "$LOG_DIR/apply.log" 2>&1; then
+    log "ok: $desc"
+  else
+    log "FATAL: '$desc' falhou (log: $LOG_DIR/apply.log)"
+    tail -n 5 "$LOG_DIR/apply.log" 2>/dev/null | sed 's/^/    | /' >&2 || true
+    die "apply de '$desc' falhou"
+  fi
+}
+# apply_optional: para o que é comprovadamente opcional (ex.: patch que o
+# próprio fluxo recria depois). Nunca use para recurso que outro passo espera.
+apply_optional() { # $1 = descrição; resto = comando
+  local desc=$1; shift
+  "$@" >> "$LOG_DIR/apply.log" 2>&1 || log "WARN: $desc (ver $LOG_DIR/apply.log)"
+}
+
 # Finalizers de namespace vivem em spec.finalizers (NÃO metadata.finalizers) e
 # só são alteráveis pelo subrecurso /finalize — um `patch --type merge` em
 # metadata é silenciosamente ignorado ("no change"), deixando o namespace preso
@@ -102,6 +143,7 @@ stop_containerd_tasks() {
 }
 
 cleanup() {
+  local rc="${1:-0}"
   [ "$SHUTTING_DOWN" -eq 0 ] || return 0
   SHUTTING_DOWN=1
   trap - SIGTERM SIGINT
@@ -127,10 +169,10 @@ cleanup() {
   stop_pid "etcd" "$ETCD_PID" 20
   stop_pid "containerd" "$CONTAINERD_PID" 20
 
-  log "Ordered cluster shutdown complete."
-  exit 0
+  log "Ordered cluster shutdown complete (rc=$rc)."
+  exit "$rc"
 }
-trap cleanup SIGTERM SIGINT
+trap 'cleanup 0' SIGTERM SIGINT
 
 # ── Setup mount propagation (required for Cilium BPF + kubelet) ───────────
 setup_mounts() {
@@ -399,7 +441,7 @@ enable_cgroup_delegation() {
 
 start_containerd() {
   log "Starting containerd..."
-  containerd --config /etc/containerd/config.toml &
+  containerd --config /etc/containerd/config.toml >> "$(component_log containerd)" 2>&1 &
   CONTAINERD_PID=$!
   PIDS+=("$CONTAINERD_PID")
   wait_for_socket /run/containerd/containerd.sock
@@ -442,7 +484,7 @@ start_etcd() {
     --peer-cert-file="$PKI/etcd/server.crt" \
     --peer-key-file="$PKI/etcd/server.key" \
     --peer-client-cert-auth=true \
-    --peer-trusted-ca-file="$PKI/etcd/ca.crt" &
+    --peer-trusted-ca-file="$PKI/etcd/ca.crt" >> "$(component_log etcd)" 2>&1 &
   ETCD_PID=$!
   PIDS+=("$ETCD_PID")
   # Wait for etcd with proper client certs
@@ -489,7 +531,7 @@ start_apiserver() {
     --service-account-signing-key-file="$PKI/sa.key" \
     --service-cluster-ip-range="$SERVICE_CIDR" \
     --tls-cert-file="$PKI/apiserver.crt" \
-    --tls-private-key-file="$PKI/apiserver.key" &
+    --tls-private-key-file="$PKI/apiserver.key" >> "$(component_log kube-apiserver)" 2>&1 &
   APISERVER_PID=$!
   PIDS+=("$APISERVER_PID")
   wait_for_url "https://127.0.0.1:$API_PORT/healthz" 120
@@ -514,7 +556,7 @@ start_controller_manager() {
     --root-ca-file="$PKI/ca.crt" \
     --service-account-private-key-file="$PKI/sa.key" \
     --service-cluster-ip-range="$SERVICE_CIDR" \
-    --use-service-account-credentials=true &
+    --use-service-account-credentials=true >> "$(component_log kube-controller-manager)" 2>&1 &
   CONTROLLER_MANAGER_PID=$!
   PIDS+=("$CONTROLLER_MANAGER_PID")
   log "kube-controller-manager started."
@@ -527,7 +569,7 @@ start_scheduler() {
     --authorization-kubeconfig="$KUBE/scheduler.conf" \
     --bind-address=127.0.0.1 \
     --kubeconfig="$KUBE/scheduler.conf" \
-    --leader-elect=false &
+    --leader-elect=false >> "$(component_log kube-scheduler)" 2>&1 &
   SCHEDULER_PID=$!
   PIDS+=("$SCHEDULER_PID")
   log "kube-scheduler started."
@@ -543,7 +585,7 @@ start_kubelet() {
     --hostname-override="$NODE_NAME" \
     --node-ip="$NODE_IP" \
     --register-node=true \
-    --v=2 &
+    --v=2 >> "$(component_log kubelet)" 2>&1 &
   KUBELET_PID=$!
   PIDS+=("$KUBELET_PID")
   log "kubelet started."
@@ -555,7 +597,7 @@ start_kube_proxy() {
     --kubeconfig="$KUBE/kube-proxy.conf" \
     --cluster-cidr="$CLUSTER_CIDR" \
     --conntrack-max-per-core=0 \
-    --proxy-mode=iptables &
+    --proxy-mode=iptables >> "$(component_log kube-proxy)" 2>&1 &
   KUBE_PROXY_PID=$!
   PIDS+=("$KUBE_PROXY_PID")
   log "kube-proxy started."
@@ -676,6 +718,53 @@ cleanup_stale_state() {
 }
 
 # ── Post-init: apply manifests ────────────────────────────────────────────
+# Gate de sanidade do boot. Falhas aqui são FATAIS: o container sai com rc=1 e
+# `restart: unless-stopped` refaz o boot, em vez de anunciar "READY" com o
+# cluster pela metade (o caso real: kube-controller-manager morto → Endpoints
+# congelados, CoreDNS sem pod e 30 pods zumbis, com 40min+ de boot "verde").
+verify_cluster() {
+  local kc="kubectl --kubeconfig=$KUBE/admin.conf"
+  local rc=0 name
+
+  for name in etcd kube-apiserver kube-controller-manager kube-scheduler kubelet kube-proxy; do
+    if process_alive "$name"; then
+      log "  ok: $name de pé"
+    else
+      log "  FALHOU: $name não está rodando"
+      rc=1
+    fi
+  done
+
+  if ! $kc get --raw=/readyz >/dev/null 2>&1; then
+    log "  FALHOU: /readyz não respondeu"
+    rc=1
+  fi
+
+  if [ "$($kc get node "$NODE_NAME" \
+      -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" != "True" ]; then
+    log "  FALHOU: nó $NODE_NAME não está Ready"
+    rc=1
+  fi
+
+  if [ "$($kc -n kube-system get pods -l k8s-app=kube-dns \
+      --field-selector=status.phase=Running --no-headers 2>/dev/null | wc -l)" -lt 1 ]; then
+    log "  FALHOU: nenhum pod do CoreDNS Running"
+    rc=1
+  fi
+
+  # EndpointSlice preenchido = o controller de endpoint do kube-controller-manager
+  # está vivo. Foi exatamente ele que faltou quando o CM morreu (svc/postgres
+  # apontando para IP morto, DNS sem resolver nome de serviço).
+  if [ -z "$($kc -n kube-system get endpointslice \
+      -l kubernetes.io/service-name=kube-dns \
+      -o jsonpath='{.items[*].endpoints[*].addresses[*]}' 2>/dev/null)" ]; then
+    log "  FALHOU: EndpointSlice do kube-dns vazio (controller-manager morto?)"
+    rc=1
+  fi
+
+  return "$rc"
+}
+
 apply_manifests() {
   export KUBECONFIG="$KUBE/admin.conf"
   local kc="kubectl"
@@ -793,34 +882,25 @@ apply_manifests() {
   wait_for_node_ready
 
   # Apply CoreDNS
-  log "Applying CoreDNS..."
-  $kc apply -f "$MANIFESTS/built-in/coredns" 2>&1 | tail -6
-  log "CoreDNS applied."
+  apply_or_die "CoreDNS" $kc apply -f "$MANIFESTS/built-in/coredns"
 
   # Apply local-path-provisioner (default StorageClass). It replaced Rook-Ceph:
   # in a single-node cluster the Ceph daemons (mon/mgr/osd/mds/CSI) consumed
   # ~2GiB of requests and were prone to the nbd/OSD deadlock. local-path
   # provisions hostPath volumes under /opt/local-path-provisioner, persisted on
   # the host by the ./data/local-path bind mount in docker-compose.yaml.
-  log "Applying local-path-provisioner..."
-  $kc apply -k "$MANIFESTS/built-in/local-path" 2>&1 | tail -9
-  log "local-path-provisioner applied."
+  apply_or_die "local-path-provisioner" $kc apply -k "$MANIFESTS/built-in/local-path"
 
   # Apply HAProxy Ingress Controller
-  log "Applying HAProxy Ingress Controller..."
-  $kc apply -f "$MANIFESTS/built-in/haproxy-ingress" 2>&1 | tail -7
-  log "HAProxy Ingress Controller applied."
+  apply_or_die "HAProxy Ingress Controller" $kc apply -f "$MANIFESTS/built-in/haproxy-ingress"
 
   # Apply MetalLB (Layer 2 — LoadBalancer IPs for ingress/DNS). CRDs first to
   # avoid a race with the IPAddressPool/L2Advertisement custom resources.
-  log "Applying MetalLB CRDs..."
-  $kc apply -f "$MANIFESTS/built-in/metallb/00-crds.yaml" 2>&1 | tail -3
-  $kc -n metallb-system wait --for=condition=Established \
-    crd/ipaddresspools.metallb.io --timeout=90s 2>&1 | tail -1 || \
-    log "WARN: MetalLB IPAddressPool CRD not established yet (continuing)"
-  log "Applying MetalLB (controller, speaker, pool, advert)..."
-  $kc apply -k "$MANIFESTS/built-in/metallb" 2>&1 | tail -9
-  log "MetalLB applied."
+  apply_or_die "MetalLB CRDs" $kc apply -f "$MANIFESTS/built-in/metallb/00-crds.yaml"
+  apply_optional "MetalLB IPAddressPool CRD established" \
+    $kc -n metallb-system wait --for=condition=Established \
+    crd/ipaddresspools.metallb.io --timeout=90s
+  apply_or_die "MetalLB (controller, speaker, pool, advert)" $kc apply -k "$MANIFESTS/built-in/metallb"
 
   # Apply metrics-server (metrics.k8s.io API — kubectl top / HPA). Applied at
   # the END of the boot, only once Cilium is up. cleanup_stale_apiservices
@@ -829,46 +909,41 @@ apply_manifests() {
   # an APIService created while the CNI is still warming/being reinstalled
   # stays unavailable, breaks namespace discovery and wedges cilium-secrets
   # in Terminating (the exact deadlock cleanup_stale_apiservices prevents).
-  log "Applying metrics-server..."
-  $kc apply -f "$MANIFESTS/built-in/metrics-server" 2>&1 | tail -9
-  log "metrics-server applied."
+  apply_or_die "metrics-server" $kc apply -f "$MANIFESTS/built-in/metrics-server"
 
   # Apply cert-manager (issues internal TLS certs for *.lan from the mkcert
   # CA). CRDs first, then wait for the controller before ClusterIssuer/Cert.
   # NOTE: *.lan is used instead of *.local because Android/macOS resolve
   # .local via mDNS, never via unicast DNS (AdGuard) — see README.
-  log "Applying cert-manager..."
-  $kc apply -f "$MANIFESTS/built-in/cert-manager/00-crds.yaml" 2>&1 | tail -3
-  $kc apply -f "$MANIFESTS/built-in/cert-manager/01-namespace.yaml" 2>&1 | tail -1
-  $kc apply -k "$MANIFESTS/built-in/cert-manager" 2>&1 | tail -9
-  $kc -n cert-manager rollout status deploy/cert-manager --timeout=180s 2>&1 | tail -1
-  log "cert-manager applied."
+  apply_or_die "cert-manager CRDs" $kc apply -f "$MANIFESTS/built-in/cert-manager/00-crds.yaml"
+  apply_or_die "cert-manager namespace" $kc apply -f "$MANIFESTS/built-in/cert-manager/01-namespace.yaml"
+  apply_or_die "cert-manager manifestos" $kc apply -k "$MANIFESTS/built-in/cert-manager"
+  apply_or_die "cert-manager rollout" $kc -n cert-manager rollout status deploy/cert-manager --timeout=180s
 
   # Apply Argo CD (server-side apply is required for its large CRDs). The
   # version is supplied at runtime so upgrades do not require editing files.
-  log "Applying Argo CD $ARGOCD_VERSION..."
-  $kc apply --server-side --force-conflicts \
-    -f "$MANIFESTS/built-in/argocd/namespace.yaml" 2>&1 | tail -2
-  $kc apply --server-side --force-conflicts -n argocd \
-    -f "https://raw.githubusercontent.com/argoproj/argo-cd/${ARGOCD_VERSION}/manifests/install.yaml" \
-    2>&1 | tail -5
+  apply_or_die "argocd namespace" $kc apply --server-side --force-conflicts \
+    -f "$MANIFESTS/built-in/argocd/namespace.yaml"
+  apply_or_die "Argo CD $ARGOCD_VERSION (install.yaml)" \
+    $kc apply --server-side --force-conflicts -n argocd \
+    -f "https://raw.githubusercontent.com/argoproj/argo-cd/${ARGOCD_VERSION}/manifests/install.yaml"
   # Serve the UI via the ingress without an HTTP->HTTPS redirect loop: the
   # ingress terminates TLS (mkcert) and forwards plain HTTP to the backend, so
   # Argo must run with --insecure. Idempotent (args stay patched across reboots).
-  $kc -n argocd patch deployment argocd-server --type=json \
-    -p='[{"op":"replace","path":"/spec/template/spec/containers/0/args","value":["/usr/local/bin/argocd-server","--insecure"]}]' \
-    2>&1 | tail -1 || log "WARN: could not patch argocd-server --insecure"
+  apply_optional "patch argocd-server --insecure" \
+    $kc -n argocd patch deployment argocd-server --type=json \
+    -p='[{"op":"replace","path":"/spec/template/spec/containers/0/args","value":["/usr/local/bin/argocd-server","--insecure"]}]'
   # SSO via Authentik (OIDC direto) + RBAC por grupo. O install.yaml recria o
   # argocd-cm/argocd-rbac-cm a cada boot, entao a config e reaplicada aqui como
   # merge patch (idempotente). O client secret fica no Secret `argocd-oidc`
   # (criado por scripts/create-secrets.sh); o rootCA do mkcert vai inline no
   # oidc-patch. Ver os comentarios em manifests/built-in/argocd/.
-  $kc -n argocd patch cm argocd-cm --type merge \
-    --patch-file "$MANIFESTS/built-in/argocd/oidc-patch.yaml" 2>&1 | tail -1 \
-    || log "WARN: could not patch argocd-cm (OIDC)"
-  $kc -n argocd patch cm argocd-rbac-cm --type merge \
-    --patch-file "$MANIFESTS/built-in/argocd/rbac-patch.yaml" 2>&1 | tail -1 \
-    || log "WARN: could not patch argocd-rbac-cm (RBAC)"
+  apply_optional "patch argocd-cm (OIDC)" \
+    $kc -n argocd patch cm argocd-cm --type merge \
+    --patch-file "$MANIFESTS/built-in/argocd/oidc-patch.yaml"
+  apply_optional "patch argocd-rbac-cm (RBAC)" \
+    $kc -n argocd patch cm argocd-rbac-cm --type merge \
+    --patch-file "$MANIFESTS/built-in/argocd/rbac-patch.yaml"
   log "Argo CD $ARGOCD_VERSION applied."
 
   # Final stale-state pass: pods only get marked Unknown once the kubelet
@@ -883,16 +958,55 @@ apply_manifests() {
   done
   log "Stale-state cleanup finished."
 
+  # Gate de sanidade: sem isto o boot anunciava READY mesmo com componentes
+  # mortos (foi assim que o cluster passou dias sem kube-controller-manager).
+  log "Verificando o cluster antes de anunciar READY..."
+  verify_cluster || die "gate de sanidade falhou (ver $LOG_DIR/*.log)"
+
   log "============================================="
   log "  K8s-One cluster is READY!"
   log "  API Server: https://$NODE_IP:$API_PORT"
   log "  Kubeconfig: docker cp k8s-one:/etc/kubernetes/admin-external.conf ./kubeconfig"
+  log "  Logs:       docker exec k8s-one ls $LOG_DIR"
   log "============================================="
+}
+
+# ── Supervisor do control plane ───────────────────────────────────────────
+# `wait "${PIDS[@]}"` só retorna quando TODOS os filhos terminam: a morte de um
+# componente (foi o kube-controller-manager, morto pelo teto de memória de 3g)
+# passava em silêncio — o script continuava esperando os outros cinco e o
+# cluster seguia sem reconciliação, sem GC de pods e com Endpoints congelados.
+# Agora qualquer morte inesperada encerra o container com rc=1 e o
+# `restart: unless-stopped` do compose refaz o boot.
+supervise() {
+  local pid rc
+  while [ "$SHUTTING_DOWN" -eq 0 ]; do
+    rc=0
+    wait -n -p pid || rc=$?
+    [ "$SHUTTING_DOWN" -eq 1 ] && break
+
+    # O reconciler de manifests é one-shot: terminar é o comportamento normal.
+    if [ -n "${APPLY_PID:-}" ] && [ "$pid" = "$APPLY_PID" ]; then
+      log "Reconciler de manifests terminou (rc=$rc)."
+      APPLY_PID=""
+      continue
+    fi
+
+    # Sem filhos restantes (não deveria acontecer com o control plane de pé).
+    [ -z "$pid" ] && break
+
+    log "FATAL: componente do control plane morreu (pid=$pid rc=$rc)"
+    log "       log do componente: $LOG_DIR/*.log (o desta sessão e o .prev)"
+    cleanup 1
+  done
 }
 
 # ── Main ──────────────────────────────────────────────────────────────────
 main() {
   log "Starting K8s-One single-node cluster..."
+  mkdir -p "$LOG_DIR"
+  # Cada componente tem o log desta sessão + o da anterior (.prev).
+  [ -f "$LOG_DIR/apply.log" ] && mv -f "$LOG_DIR/apply.log" "$LOG_DIR/apply.log.prev"
   setup_mounts
   detect_ip
   generate_pki
@@ -913,7 +1027,7 @@ main() {
   APPLY_PID=$!
 
   log "All components running. Waiting..."
-  wait "${PIDS[@]}"
+  supervise
 }
 
 main "$@"
