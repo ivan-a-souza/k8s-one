@@ -10,12 +10,18 @@ services:
     cgroup: host
     # Teto de memória do CONTAINER (control plane + runtime + cache). Os PODS
     # NÃO entram aqui: eles têm teto próprio no cgroup irmão `kubepods`
-    # (memory.max ~9,4GiB, via enforceNodeAllocatable no kubelet).
+    # (memory.max 5GiB — ver kubepods-cap/scripts/apply-limits.sh).
     # `memswap_limit == mem_limit` => `memory.swap.max=0` no cgroup do container:
-    # o control plane não empurra o host para swap. Os 3g são folga sobre o
-    # uso real (~1,9GiB) para não OOMar o runtime/página de cache.
-    mem_limit: 3g
-    memswap_limit: 3g
+    # o control plane não empurra o host para swap.
+    #
+    # NÃO BAIXAR PARA 3G: medido em 2026-11-29 com 3g — current 2,83GiB,
+    # peak 3,0015GiB (encostado no teto) e `memory.events max=1190`. O burst de
+    # boot (containerd subindo os pods + informers do kube-controller-manager
+    # sobre 183 ReplicaSets/47 pods/100 ClusterRoles) não caberia, e o maior
+    # alocador daquele instante — o controller-manager — desaparecia sem log.
+    # 6g = 1,4GiB de control plane em regime + folga para o burst e page cache.
+    mem_limit: 6g
+    memswap_limit: 6g
     # Teto de CPU do CONTAINER (control plane: etcd/kube-apiserver/controller-manager/
     # containerd). Os PODS não entram aqui — vivem no cgroup irmão `kubepods`.
     # Envelope Fase 0 (desktop-first): control plane 1.0 + pods 1.5 = 2.5 vCPU,
