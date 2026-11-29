@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# A label `app.kubernetes.io/component` é o que permite ao scripts/gc-builtin.sh
+# achar (e podar) o que este kit já criou no cluster. `part-of: k8s-one` marca
+# tudo que é núcleo do cluster, para não confundir com apps do Argo.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: k8s-one
+      app.kubernetes.io/component: coredns
+
+resources:
+  - 01-service-account.yaml
+  - 02-cluster-role.yaml
+  - 03-cluster-role-binding.yaml
+  - 04-configmap.yaml
+  - 05-deployment.yaml
+  - 06-service.yaml

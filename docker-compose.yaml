@@ -29,6 +29,7 @@ services:
     cpus: "1.0"
     environment:
       ARGOCD_VERSION: "${ARGOCD_VERSION:-v3.5.1}"
+      CILIUM_VERSION: "${CILIUM_VERSION:-v1.19.5}"
     tmpfs:
       - /run
       - /tmp

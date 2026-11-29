@@ -3,6 +3,12 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
+# Label de componente = índice do scripts/gc-builtin.sh (prune dos órfãos).
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: k8s-one
+      app.kubernetes.io/component: ops
+
 resources:
   - headlamp
   - argocd

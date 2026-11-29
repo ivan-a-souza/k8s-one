@@ -8,6 +8,9 @@ set -euo pipefail
 
 NODE_NAME="${NODE_NAME:-k8s-one}"
 ARGOCD_VERSION="${ARGOCD_VERSION:-v3.5.1}"
+# Versão do Cilium — parametrizada (antes era v1.19.5 hardcoded no meio de
+# apply_manifests). Passar CILIUM_VERSION no compose/.env para atualizar.
+CILIUM_VERSION="${CILIUM_VERSION:-v1.19.5}"
 # Pod CIDR — precisa CONTER o podCIDR já alocado ao(s) nó(s): o
 # kube-controller-manager recusa iniciar se o podCIDR do nó ficar fora deste
 # range (node-ipam-controller -> "Error building controllers" -> processo morre,
@@ -765,6 +768,27 @@ verify_cluster() {
   return "$rc"
 }
 
+# Aplica CRDs só quando o CONTEÚDO do arquivo muda. O sha256 aplicado fica
+# registrado no ConfigMap k8s-one-crd-state; no próximo boot, hash igual =
+# skip. Antes, os 1,2MB de CRDs do cert-manager + 76KB do MetalLB eram
+# reaplicados a cada boot (custo de apiserver e de boot sem ganho nenhum).
+apply_crds_if_changed() { # $1 = descrição, $2 = arquivo de CRDs
+  local desc=$1 file=$2 key sum have
+  key="$(basename "$file" | tr '.-' '__')"
+  sum=$(sha256sum "$file" | awk '{print $1}')
+  have=$(kubectl -n kube-system get configmap k8s-one-crd-state \
+    -o jsonpath="{.data.$key}" 2>/dev/null || true)
+  if [ "$have" = "$sum" ]; then
+    log "ok: $desc inalterados (sha ${sum:0:12})"
+    return 0
+  fi
+  apply_or_die "$desc (conteúdo mudou)" kubectl apply -f "$file"
+  kubectl -n kube-system create configmap k8s-one-crd-state \
+    --dry-run=client -o yaml 2>/dev/null | kubectl apply -f - >/dev/null 2>&1 || true
+  kubectl -n kube-system patch configmap k8s-one-crd-state --type merge \
+    -p "{\"data\":{\"$key\":\"$sum\"}}" >/dev/null 2>&1 || true
+}
+
 apply_manifests() {
   export KUBECONFIG="$KUBE/admin.conf"
   local kc="kubectl"
@@ -798,9 +822,15 @@ apply_manifests() {
     log "Cilium CNI healthy, skipping reinstall."
   else
     log "Cilium CNI not healthy yet; giving it time to warm up before deciding..."
-    local grace_tries=24
+    # Warm-up CURTO de propósito: `cilium_healthy` é desenhado para falhar
+    # (ver o comentário na função — `cilium status --brief` não existe neste
+    # build do CLI, e o reinstall é load-bearing para restaurar o datapath
+    # depois de recriar o container). Esperar 24×10s só servia para gastar
+    # 240s: medido no boot de 2026-11-29, eram 250s de 360s — 70% do boot.
+    # Se um dia a checagem voltar a funcionar, 30s de warm-up já bastam.
+    local grace_tries=6
     while [ "$grace_tries" -gt 0 ] && ! cilium_healthy; do
-      sleep 10; grace_tries=$((grace_tries - 1))
+      sleep 5; grace_tries=$((grace_tries - 1))
     done
     if cilium_healthy; then
       log "Cilium CNI became healthy during the grace period; skipping reinstall."
@@ -848,7 +878,7 @@ apply_manifests() {
 
     if ! cilium install \
       --kubeconfig "$KUBE/admin.conf" \
-      --version v1.19.5 \
+      --version "$CILIUM_VERSION" \
       --set cluster.name="$NODE_NAME" \
       --set cluster.id=1 \
       --set kubeProxyReplacement=false \
@@ -882,7 +912,7 @@ apply_manifests() {
   wait_for_node_ready
 
   # Apply CoreDNS
-  apply_or_die "CoreDNS" $kc apply -f "$MANIFESTS/built-in/coredns"
+  apply_or_die "CoreDNS" $kc apply -k "$MANIFESTS/built-in/coredns"
 
   # Apply local-path-provisioner (default StorageClass). It replaced Rook-Ceph:
   # in a single-node cluster the Ceph daemons (mon/mgr/osd/mds/CSI) consumed
@@ -892,11 +922,11 @@ apply_manifests() {
   apply_or_die "local-path-provisioner" $kc apply -k "$MANIFESTS/built-in/local-path"
 
   # Apply HAProxy Ingress Controller
-  apply_or_die "HAProxy Ingress Controller" $kc apply -f "$MANIFESTS/built-in/haproxy-ingress"
+  apply_or_die "HAProxy Ingress Controller" $kc apply -k "$MANIFESTS/built-in/haproxy-ingress"
 
   # Apply MetalLB (Layer 2 — LoadBalancer IPs for ingress/DNS). CRDs first to
   # avoid a race with the IPAddressPool/L2Advertisement custom resources.
-  apply_or_die "MetalLB CRDs" $kc apply -f "$MANIFESTS/built-in/metallb/00-crds.yaml"
+  apply_crds_if_changed "MetalLB CRDs" "$MANIFESTS/built-in/metallb/00-crds.yaml"
   apply_optional "MetalLB IPAddressPool CRD established" \
     $kc -n metallb-system wait --for=condition=Established \
     crd/ipaddresspools.metallb.io --timeout=90s
@@ -909,13 +939,13 @@ apply_manifests() {
   # an APIService created while the CNI is still warming/being reinstalled
   # stays unavailable, breaks namespace discovery and wedges cilium-secrets
   # in Terminating (the exact deadlock cleanup_stale_apiservices prevents).
-  apply_or_die "metrics-server" $kc apply -f "$MANIFESTS/built-in/metrics-server"
+  apply_or_die "metrics-server" $kc apply -k "$MANIFESTS/built-in/metrics-server"
 
   # Apply cert-manager (issues internal TLS certs for *.lan from the mkcert
   # CA). CRDs first, then wait for the controller before ClusterIssuer/Cert.
   # NOTE: *.lan is used instead of *.local because Android/macOS resolve
   # .local via mDNS, never via unicast DNS (AdGuard) — see README.
-  apply_or_die "cert-manager CRDs" $kc apply -f "$MANIFESTS/built-in/cert-manager/00-crds.yaml"
+  apply_crds_if_changed "cert-manager CRDs" "$MANIFESTS/built-in/cert-manager/00-crds.yaml"
   apply_or_die "cert-manager namespace" $kc apply -f "$MANIFESTS/built-in/cert-manager/01-namespace.yaml"
   apply_or_die "cert-manager manifestos" $kc apply -k "$MANIFESTS/built-in/cert-manager"
   apply_or_die "cert-manager rollout" $kc -n cert-manager rollout status deploy/cert-manager --timeout=180s
@@ -923,10 +953,27 @@ apply_manifests() {
   # Apply Argo CD (server-side apply is required for its large CRDs). The
   # version is supplied at runtime so upgrades do not require editing files.
   apply_or_die "argocd namespace" $kc apply --server-side --force-conflicts \
-    -f "$MANIFESTS/built-in/argocd/namespace.yaml"
-  apply_or_die "Argo CD $ARGOCD_VERSION (install.yaml)" \
-    $kc apply --server-side --force-conflicts -n argocd \
-    -f "https://raw.githubusercontent.com/argoproj/argo-cd/${ARGOCD_VERSION}/manifests/install.yaml"
+    -k "$MANIFESTS/built-in/argocd"
+  # install.yaml VENDORIZADO (manifests/built-in/argocd/install.yaml): o boot
+  # deixou de baixar de raw.githubusercontent.com — dependia de egress, não era
+  # reproduzível e o erro ficava escondido no `| tail`. Fallback para a URL só
+  # quando o arquivo não existir (imagem antiga).
+  local argo_install="$MANIFESTS/built-in/argocd/install.yaml"
+  if [ -f "$argo_install" ]; then
+    local pinned
+    pinned=$(grep -m1 -oE 'argoproj/argocd:v[0-9.]+' "$argo_install" | sed 's|.*argocd:||')
+    if [ -n "$pinned" ] && [ "$pinned" != "$ARGOCD_VERSION" ]; then
+      log "WARN: install.yaml vendorizado é $pinned, mas ARGOCD_VERSION=$ARGOCD_VERSION"
+      log "WARN: rode o curl do cabeçalho de $argo_install para re-vendorizar"
+    fi
+    apply_or_die "Argo CD $ARGOCD_VERSION (install.yaml vendorizado)" \
+      $kc apply --server-side --force-conflicts -n argocd -f "$argo_install"
+  else
+    log "WARN: install.yaml vendorizado ausente; baixando da URL upstream"
+    apply_or_die "Argo CD $ARGOCD_VERSION (install.yaml da URL)" \
+      $kc apply --server-side --force-conflicts -n argocd \
+      -f "https://raw.githubusercontent.com/argoproj/argo-cd/${ARGOCD_VERSION}/manifests/install.yaml"
+  fi
   # Serve the UI via the ingress without an HTTP->HTTPS redirect loop: the
   # ingress terminates TLS (mkcert) and forwards plain HTTP to the backend, so
   # Argo must run with --insecure. Idempotent (args stay patched across reboots).
@@ -954,7 +1001,7 @@ apply_manifests() {
   # cilium-secrets and VolumeAttachments whose PV no longer exists.
   for _ in 1 2 3; do
     cleanup_stale_state
-    sleep 10
+    sleep 5
   done
   log "Stale-state cleanup finished."
 
@@ -962,6 +1009,16 @@ apply_manifests() {
   # mortos (foi assim que o cluster passou dias sem kube-controller-manager).
   log "Verificando o cluster antes de anunciar READY..."
   verify_cluster || die "gate de sanidade falhou (ver $LOG_DIR/*.log)"
+
+  # Prune dos órfãos: `kubectl apply` nunca apaga, então o que sai do Git fica
+  # no cluster para sempre. Aqui é só o RELATÓRIO (dry-run) — apagar no boot
+  # seria imprevisível. Para limpar: scripts/gc-builtin.sh --apply.
+  if [ -x /scripts/gc-builtin.sh ]; then
+    log "Órfãos nos kits (dry-run do prune):"
+    MANIFESTS_DIR="$MANIFESTS" KUBECONFIG="$KUBE/admin.conf" \
+      /scripts/gc-builtin.sh 2>&1 | grep -E 'órfão|gc-builtin:' | sed 's/^/  /' \
+      || log "WARN: gc-builtin.sh falhou"
+  fi
 
   log "============================================="
   log "  K8s-One cluster is READY!"

@@ -1,5 +1,13 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+
+# Label de componente = índice do scripts/gc-builtin.sh (prune dos órfãos que
+# o `kubectl apply` nunca apaga).
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: k8s-one
+      app.kubernetes.io/component: cert-manager
+
 resources:
   - 00-crds.yaml
   - 01-namespace.yaml
