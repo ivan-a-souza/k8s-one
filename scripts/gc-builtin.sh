@@ -48,12 +48,14 @@ ALLOWED_KINDS=(Deployment StatefulSet DaemonSet Service ConfigMap ServiceAccount
   HorizontalPodAutoscaler NetworkPolicy PodDisruptionBudget Role RoleBinding
   ClusterRole ClusterRoleBinding IPAddressPool L2Advertisement)
 
+# Domínios aplicados por kustomize (os mesmos de deploy-apps.sh). `data` e
+# `platform` não entram: não são domínios de kustomize (ver deploy-apps.sh).
 all_kits() {
   local d
   for d in "$MANIFESTS_DIR"/built-in/*/; do
     [ -f "$d/kustomization.yaml" ] && echo "built-in/$(basename "$d")"
   done
-  for d in apps networking ops platform; do
+  for d in apps networking ops; do
     [ -f "$MANIFESTS_DIR/$d/kustomization.yaml" ] && echo "$d"
   done
 }

@@ -4,8 +4,35 @@
 # ArgoCD (os `existingSecret` precisam existir antes do sync).
 #
 # As fontes NUNCA são commitadas (.gitignore cobre manifests/*/*/secrets/).
-# Uso:  scripts/create-secrets.sh
+#
+# Uso:  scripts/create-secrets.sh [--allow-missing]
+#
+# --allow-missing: tolera fonte ausente (ambiente parcial). SEM a flag, fonte
+# ausente é ERRO. Motivo: o script respondia "skip: ... (ausente)" e seguia com
+# exit 0 — foi assim que manifests/argocd/vaultwarden/secrets/vaultwarden.env
+# desapareceu sem ninguém notar, deixando o rebuild do zero impossível (o
+# Secret existia no cluster, a fonte não existia em lugar nenhum).
 set -euo pipefail
+
+ALLOW_MISSING=0
+for arg in "$@"; do
+  case "$arg" in
+    --allow-missing) ALLOW_MISSING=1 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    *) echo "ERRO: opção desconhecida: $arg" >&2; exit 2 ;;
+  esac
+done
+
+# missing_source: fonte ausente é fatal, a menos que --allow-missing.
+missing_source() { # $1 = arquivo
+  if [ "$ALLOW_MISSING" -eq 1 ]; then
+    echo "skip: $1 (ausente — --allow-missing)"
+    return 0
+  fi
+  echo "ERRO: fonte de Secret ausente: $1" >&2
+  echo "      (rode com --allow-missing se este ambiente não tem essa credencial)" >&2
+  return 1
+}
 
 cd "$(dirname "$0")/.."
 KUBECONFIG="${KUBECONFIG:-$PWD/kubeconfig}"
@@ -16,7 +43,7 @@ KC=(kubectl --kubeconfig "$KUBECONFIG")
 apply_env_secret() { # $1=namespace $2=secret-name $3=env-file
   local ns=$1 name=$2 file=$3
   if [ ! -f "$file" ]; then
-    echo "skip: $file (ausente)"
+    missing_source "$file"
     return 0
   fi
   echo "Secret $ns/$name <- $file"
@@ -28,7 +55,7 @@ apply_env_secret() { # $1=namespace $2=secret-name $3=env-file
 apply_yaml_secret() { # $1=yaml-file
   local file=$1
   if [ ! -f "$file" ]; then
-    echo "skip: $file (ausente)"
+    missing_source "$file"
     return 0
   fi
   echo "Secret <- $file"
@@ -38,7 +65,7 @@ apply_yaml_secret() { # $1=yaml-file
 apply_yaml_secret_in_ns() { # $1=namespace $2=yaml-file (mesmo conteúdo, outro namespace)
   local ns=$1 file=$2
   if [ ! -f "$file" ]; then
-    echo "skip: $file (ausente)"
+    missing_source "$file"
     return 0
   fi
   echo "Secret $ns <- $file"
@@ -141,7 +168,7 @@ apply_env_secret platform phoenix-env manifests/argocd/phoenix/secrets/phoenix.e
 # reconstruído a partir da fonte gitignored phoenix.env.
 create_phoenix_telemetry_secret() {
   local file=manifests/argocd/phoenix/secrets/phoenix.env session_secret admin_secret
-  [ -f "$file" ] || { echo "skip: $file (ausente)"; return 0; }
+  [ -f "$file" ] || { missing_source "$file"; return 0; }
   session_secret=$(sed -n 's/^PHOENIX_SECRET=//p' "$file" | tail -n 1)
   [ -n "$session_secret" ] || { echo "erro: PHOENIX_SECRET ausente em $file" >&2; return 1; }
   admin_secret=$(printf '%s' "${session_secret}:phoenix-otel-admin-v1" | sha256sum | awk '{print $1}')
