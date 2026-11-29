@@ -128,8 +128,6 @@ apply_env_secret data pgadmin-oidc manifests/argocd/pgadmin/secrets/pgadmin-oidc
 apply_env_secret argocd argocd-oidc manifests/ops/argocd/secrets/argocd-oidc.env
 "${KC[@]}" -n argocd label secret argocd-oidc app.kubernetes.io/part-of=argocd --overwrite
 
-echo "OK: secrets aplicados."
-apply_env_secret vaultwarden vaultwarden-env manifests/argocd/vaultwarden/secrets/vaultwarden.env
 # phoenix — credenciais do banco (username/password) e env do app (PHOENIX_SECRET,
 # senha inicial do admin e client OIDC). O ns `platform` já existe. O banco vive
 # em `data`, então o MESMO arquivo phoenix-db é aplicado nos dois namespaces: é o
@@ -152,3 +150,12 @@ create_phoenix_telemetry_secret() {
     | "${KC[@]}" apply -f -
 }
 create_phoenix_telemetry_secret
+
+# naesquina-api — env do app (DB_PASSWORD, REDIS_PASSWORD, JWT_SECRET, SMTP, APP_URL).
+# Consumido via envFrom pelo Deployment em manifests/apps/naesquina-api. O
+# namespace `naesquina` é criado aqui para o Secret existir antes do pod.
+"${KC[@]}" create namespace naesquina --dry-run=client -o yaml | "${KC[@]}" apply -f -
+apply_env_secret naesquina naesquina-api manifests/apps/naesquina-api/secrets/api.env
+
+echo "OK: secrets aplicados."
+apply_env_secret vaultwarden vaultwarden-env manifests/argocd/vaultwarden/secrets/vaultwarden.env

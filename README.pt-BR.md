@@ -350,6 +350,9 @@ os Secrets via `existingSecret` — nunca contêm senha.
 | `headlamp-oidc` | `ops` | `manifests/ops/headlamp/secrets/headlamp-oidc.env` | client OIDC do Headlamp (`HEADLAMP_CONFIG_OIDC_*`) |
 | `oauth2-proxy` | `ops` | `manifests/ops/headlamp/secrets/oauth2-proxy.env` | client OIDC do oauth2-proxy + `cookie_secret` |
 | `odoo-db` | `odoo` + `data` | `manifests/argocd/odoo/secrets/odoo-db.yaml` | role `odoo` no PostgreSQL |
+| `n8n-db` | `platform` + `data` | `manifests/argocd/n8n/secrets/n8n-db.yaml` | role `n8n` no PostgreSQL |
+| `n8n-secrets` | `platform` | `manifests/argocd/n8n/secrets/n8n-secrets.env` | `N8N_ENCRYPTION_KEY` do n8n |
+| `oauth2-proxy` | `platform` | `manifests/argocd/n8n/secrets/oauth2-proxy.env` | client OIDC do oauth2-proxy do n8n + `cookie_secret` |
 | `redis-auth` | `data` | `manifests/argocd/redis/secrets/redis-auth.yaml` | `requirepass` do Redis |
 | `pgadmin-credentials` | `data` | `manifests/argocd/pgadmin/secrets/pgadmin-credentials.yaml` | login inicial (interno) do pgAdmin |
 | `pgadmin-oidc` | `data` | `manifests/argocd/pgadmin/secrets/pgadmin-oidc.env` | client OIDC do pgAdmin (`PGADMIN_OIDC_*`), lido via `secretKeyRef` |
@@ -719,7 +722,9 @@ k8s-one/
     │   └── metrics-server/             # API metrics.k8s.io
     ├── argocd/                         # Applications do Argo CD (uma pasta por app)
     │   ├── authentik/                  # chart Helm + blueprint + secrets/
+    │   ├── blackbox-exporter/          # chart Helm + ServiceMonitor/PrometheusRule
     │   ├── litellm/                    # chart OCI + secrets/
+    │   ├── n8n/                        # Application (source: este repo)
     │   ├── odoo/                       # Application (source: este repo)
     │   ├── opensearch/                 # Application (source: este repo)
     │   ├── pgadmin/                    # Application (source: este repo)
@@ -736,6 +741,7 @@ k8s-one/
     │   └── kt-connect/                 # RBAC do ktctl (SA + ClusterRole + token)
     ├── odoo/                           # Odoo (manifestos próprios — fonte da Application)
     ├── opensearch/                     # OpenSearch + Dashboards (manifestos próprios)
+    ├── n8n/                            # n8n (manifestos próprios + oauth2-proxy)
     ├── pgadmin/                        # pgAdmin 4 (manifestos próprios)
     ├── postgres/                       # PostgreSQL 18 compartilhado (manifestos próprios)
     ├── redis/                          # Redis (manifestos próprios)
@@ -850,6 +856,7 @@ device → AdGuard (192.168.1.20:53)
 
 - **Por que `.lan` e não `.local`**: `.local` é reservado para mDNS (RFC 6762). Android e macOS resolvem `.local` via mDNS e **nunca** via o DNS unicast — por isso `dns.local` falha nesses dispositivos mesmo com o DNS certo. `.lan` cai no resolvedor unicast normal.
 - **Rewrite no AdGuard**: `dns.lan → 192.168.1.20` (IP fixo do host na LAN — não o IP do MetalLB; ver abaixo).
+- **Upstreams/bootstrap declarativos (init container)**: a config inteira vive no PVC `adguard-conf-fs` (`AdGuardHome.yaml`), que **não** é versionado. Para não depender de edição manual na UI, o pod carrega um `initContainers.dns-overrides` (imagem `mikefarah/yq`) que reaplica o bloco `dns` a cada boot (com o AdGuard já parado — `strategy: Recreate`): lista de upstreams redundante (AdGuard DNS + Google + Cloudflare DoH, mais `tls://1.1.1.1`) em vez de um único endpoint DoH, `bootstrap_dns` IPv4-first, `fallback_dns` ampliado e timeouts menores (`upstream_timeout: 5s`, `fastest_timeout: 1s`). Reduz o impacto da perda intermitente de egress DNS do host (ver o alerta `NodeDnsEgressDown` abaixo). Trade-off: o `yq` reformata o arquivo (inofensivo) e uma edição pela UI é sobrescrita no próximo restart.
 - **Acesso externo = portas publicadas do host**: o cluster roda numa rede docker isolada (`192.168.32.0/20`). O MetalLB (instalado em `built-in/metallb`) anuncia o IP LoadBalancer (`192.168.1.200`) **dentro dessa rede docker, não na WiFi** — logo **não é alcançável da LAN**. O caminho real é o `docker-compose` publicando `0.0.0.0:80/443 → NodePort 30080/30443` no IP físico do host (`192.168.1.20`). O rewrite aponta para `192.168.1.20`, **não** para `192.168.1.200`.
 - **Certificados (cert-manager + mkcert)**: o `ClusterIssuer local-ca` usa a **CA raiz do mkcert** (`~/.local/share/mkcert/rootCA.pem`, importada no Secret `cert-manager/mkcert-ca`). O `Certificate dns-lan` emite `dns.lan` + `*.lan` no Secret `networking/dns-lan-tls`, referenciado pelo Ingress. Para o navegador aceitar sem aviso, instale a CA do mkcert no trust store de cada dispositivo (no host já está via `mkcert -install`).
 - **Tailscale**: global nameserver = `192.168.1.20` e a rota `192.168.1.0/24` anunciada + aprovada — assim devices do tailnet resolvem `*.lan` via AdGuard e alcançam `192.168.1.20`. **IPv6 (RA) deve ficar desligado no roteador**: o anúncio de DNS IPv6 (`fc00::a/b`) é preferido pelo Android e interrompe a resolução de `*.lan`.
@@ -870,14 +877,16 @@ Funciona de qualquer lugar com Tailscale ligado: o DNS do tailnet (global namese
 
 As cargas são entregues de duas formas:
 
-- **Applications do Argo CD** — o padrão: nove Applications, cada uma apontando para um chart Helm (de terceiros ou OCI) ou para um caminho deste repositório. Os manifestos das Applications ficam em `manifests/argocd/<app>/`.
+- **Applications do Argo CD** — o padrão: onze Applications, cada uma apontando para um chart Helm (de terceiros ou OCI) ou para um caminho deste repositório. Os manifestos das Applications ficam em `manifests/argocd/<app>/`.
 - **`scripts/deploy-apps.sh`** — kustomize, sob demanda: aplica as árvores de domínio em `manifests/` do AdGuard (**networking**), do Headlamp e do Ingress do Argo CD (**ops**) e do TileServer (**apps**).
 
 | Application | Fonte |
 |---|---|
 | `authentik` | chart Helm `authentik` (`goauthentik`) |
+| `blackbox-exporter` | chart Helm `prometheus-blackbox-exporter` (`prometheus-community`) |
 | `kube-prometheus-stack` | chart Helm `kube-prometheus-stack` (`prometheus-community`) |
 | `litellm` | chart Helm OCI `ghcr.io/berriai/litellm-helm` |
+| `n8n` | este repo — `manifests/n8n` |
 | `odoo` | este repo — `manifests/odoo` |
 | `opensearch` | este repo — `manifests/opensearch` |
 | `pgadmin` | este repo — `manifests/pgadmin` |
@@ -931,9 +940,21 @@ kubectl -n ops get secret headlamp-admin-token -o jsonpath='{.data.token}' | bas
 
 O secret `headlamp-admin-token` (tipo `kubernetes.io/service-account-token`) é long-lived (K8s 1.24+). Como o Headlamp roda com `--in-cluster`, ele pode autenticar sozinho via token projetado — o comando acima serve quando o prompt pedir token.
 
+### n8n (`n8n.lan`)
+
+Automação de workflows em `https://n8n.lan` (imagem `n8nio/n8n:2.42.7`, ns `platform`, cert mkcert `n8n-tls`). O banco é o **PostgreSQL 18 compartilhado** do ns `data` (banco `n8n`, dono a role `n8n`); a chave de criptografia vem do Secret `n8n-secrets`. DNS: `n8n.lan` no bloco `hosts` do CoreDNS e rewrite no AdGuard → `192.168.1.20`.
+
+**SSO pelo Authentik via oauth2-proxy (por que o proxy):** o n8n **Community não tem SSO nativo** — OIDC/SAML são recursos **Business/Enterprise** (variáveis `N8N_SSO_*` + licença). Sem licença, o gate de login é feito por um **oauth2-proxy** na frente, o mesmo padrão do Headlamp: `navegador → ingress → oauth2-proxy → n8n`. O `oauth2-proxy` (`06-oauth2-proxy.yaml`) faz o OIDC contra o Authentik (provider `n8n`, redirect `https://n8n.lan/oauth2/callback`) e o Ingress aponta para o **Service do proxy**, não para o do n8n.
+
+- **Login duplo (limitação da Community):** o proxy autentica no Authentik para dar acesso, mas o n8n ainda mostra o próprio login (a Community não lê headers de identidade) — o Authentik é o portão externo.
+- **Gatilhos externos continuam abertos:** webhooks/forms são chamados por sistemas sem sessão oauth2 — por isso o proxy deixa passar (`--skip-auth-route`) `/webhook`, `/form` e `/healthz`. O editor/REST de admin segue exigindo login.
+- Env relevante (`02-deployment.yaml`): `N8N_HOST=n8n.lan`, `N8N_PROTOCOL=https`, `N8N_WEBHOOK_URL`, `N8N_PROXY_HOPS=1`, `N8N_SECURE_COOKIE=true`; porta 5678; probes `/healthz` e `/healthz/readiness`.
+
+> ⚠️ O `N8N_ENCRYPTION_KEY` (Secret `n8n-secrets`) precisa ser **estável e ter backup**: perder a chave = perder todas as credenciais salvas nos workflows.
+
 ### Authentik (`authentik.lan`)
 
-Provedor de identidade em `https://authentik.lan` (chart `authentik` 2026.8.1, ns `platform`, cert mkcert `authentik-tls`). O banco é o **PostgreSQL 18 compartilhado do namespace `data`** (ver [PostgreSQL (data)](#postgresql-data) abaixo) — banco `authentik`, dono a role `authentik` — por isso o `postgresql:` embutido do chart está `enabled: false` e a conexão vem inteira do Secret `authentik-config` (`AUTHENTIK_POSTGRESQL__*`, entregue ao server e ao worker por `envFrom`). Está aqui para ser o **login único** dos apps do cluster; ligados nele até agora: LiteLLM, Headlamp, Grafana, pgAdmin e Argo CD.
+Provedor de identidade em `https://authentik.lan` (chart `authentik` 2026.8.1, ns `platform`, cert mkcert `authentik-tls`). O banco é o **PostgreSQL 18 compartilhado do namespace `data`** (ver [PostgreSQL (data)](#postgresql-data) abaixo) — banco `authentik`, dono a role `authentik` — por isso o `postgresql:` embutido do chart está `enabled: false` e a conexão vem inteira do Secret `authentik-config` (`AUTHENTIK_POSTGRESQL__*`, entregue ao server e ao worker por `envFrom`). Está aqui para ser o **login único** dos apps do cluster; ligados nele até agora: LiteLLM, Headlamp, Grafana, pgAdmin, Argo CD e n8n.
 
 Grupos, providers e applications são **declarativos**, via um blueprint que o chart monta no worker:
 
@@ -942,7 +963,7 @@ kubectl apply -f manifests/argocd/authentik/03-blueprint.yaml    # o ConfigMap d
 kubectl apply -f manifests/argocd/authentik/02-application.yaml  # depois deixa o Argo CD sincronizar o chart
 ```
 
-- `manifests/argocd/authentik/03-blueprint.yaml` é um ConfigMap com **cinco** blueprints, um por app: `litellm-oidc.yaml` (grupo `litellm-users`, provider OAuth2 `LiteLLM`, application e bindings), `headlamp-oidc.yaml` (idem, para o Headlamp — lá com o oauth2-proxy fazendo o fluxo), `grafana-oidc.yaml` (idem, para o Grafana, que fala OIDC nativamente), `pgadmin-oidc.yaml` (idem, para o pgAdmin, também OIDC nativo) e `argocd-oidc.yaml` (idem, para o Argo CD — grupo `argocd-admins` → `role:admin`).
+- `manifests/argocd/authentik/03-blueprint.yaml` é um ConfigMap com **seis** blueprints, um por app: `litellm-oidc.yaml` (grupo `litellm-users`, provider OAuth2 `LiteLLM`, application e bindings), `headlamp-oidc.yaml` (idem, para o Headlamp — lá com o oauth2-proxy fazendo o fluxo), `grafana-oidc.yaml` (idem, para o Grafana, que fala OIDC nativamente), `pgadmin-oidc.yaml` (idem, para o pgAdmin, também OIDC nativo), `argocd-oidc.yaml` (idem, para o Argo CD — grupo `argocd-admins` → `role:admin`) e `n8n-oidc.yaml` (idem, para o n8n — grupo `n8n-users`, com o oauth2-proxy fazendo o fluxo).
 - **Entrar e poder mexer são duas perguntas, com duas peças.** `litellm-users` + o binding da Application respondem *quem entra*; o *que pode fazer dentro* vem de um claim, não do grupo. Por isso o blueprint cria também o grupo `litellm-admins` (com binding próprio — sem ele um admin do LiteLLM seria admin de um app onde não consegue entrar) e um scope mapping `LiteLLM Role` (`scope_name: litellm_role`) que devolve `proxy_admin` para quem está nele e `internal_user_viewer` para o resto. O claim só chega no token se o scope estiver em `property_mappings` do provider **e** o client pedir no `scope=` do `/authorize` — o `/authorize` faz a **interseção** dos dois, então faltando um dos lados o claim não sai e não há erro nenhum (do lado do LiteLLM é a variável `GENERIC_SCOPE`; ver a seção dele abaixo).
 - É aplicado com **`kubectl`, nunca pelo Helm**: as tags do blueprint (`!Find`, `!KeyOf`, `!Env`) são YAML customizado, e o caminho `values → toYaml` do Helm as destrói (chegam no cluster como string solta e o blueprint falha).
 - O chart monta cada nome de `blueprints.configMaps` (no `02-application.yaml`) dentro do **worker**, em `/blueprints/mounted/cm-<nome>`; o worker descobre todo `*.yaml` de lá.
@@ -1039,6 +1060,12 @@ Três detalhes que custam caro se errados:
 - **A credencial não entra no `grafana.ini`.** O par client_id/secret vem do Secret `grafana-oidc` como env `GF_AUTH_GENERIC_OAUTH_*` (`envFromSecret`), que sobrepõe o ini — é o que o `assertNoLeakedSecrets` do chart confere no render.
 
 Manifestos: `manifests/argocd/prometheus-stack/`. Secrets: ver a tabela acima.
+
+#### Alerta de egress DNS (`blackbox-exporter`)
+
+O AdGuard Home **não** expõe métricas Prometheus — seu `/metrics` responde 401 porque todo path cai no catch-all de auth; não há endpoint de métricas no v0.107.79. Sem Loki no cluster, o sintoma que queremos alertar (`dnsproxy: ... i/o timeout` contra todos os upstreams do AdGuard de uma vez) é, na prática, o node perdendo **egress DNS**.
+
+A Application `blackbox-exporter` (chart `prometheus-blackbox-exporter` 11.20.0, ns `monitoring`) sonda `8.8.8.8` **direto** (não via AdGuard) com um módulo DNS-over-UDP/IPv4, por meio de um target de `ServiceMonitor` (`additionalMetricsRelabels: {probe: node-egress}`) e um `PrometheusRule` com o label `release=kube-prometheus-stack`. O alerta é `NodeDnsEgressDown` (`probe_success{probe="node-egress"} == 0`, `for: 2m`). Sondar o resolver público direto é imune ao `cache_optimistic` do AdGuard, que esconderia a queda atrás de uma resposta em cache. Aplicado com `kubectl apply -f` (a Application aponta para o chart de terceiros, não para este repo), igual ao Ingress/Certificate do Grafana. O receiver do Alertmanager segue o `null` padrão, então o alerta aparece só na UI do Alertmanager/Grafana.
 
 ### Namespace `data`
 

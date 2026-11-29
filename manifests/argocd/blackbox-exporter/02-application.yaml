@@ -1,0 +1,106 @@
+# Argo CD Application do Blackbox Exporter (ns `monitoring`).
+#
+# Motivo: o AdGuard Home NÃO expõe métricas Prometheus (o `/metrics` responde 401
+# porque todo path cai no catch-all de auth — não existe endpoint de métricas no
+# v0.107.79). Sem métrica nativa e sem Loki no cluster, o sintoma que queremos
+# alertar (`dnsproxy: ... i/o timeout` nos upstreams do AdGuard) é, na prática,
+# a perda intermitente de egress DNS do node k8s-one.
+#
+# Então o probe é feito em `8.8.8.8` DIRETO (não via AdGuard): mede se o node
+# consegue falar com um resolver público. É exatamente o que falhava em rajada
+# nos logs (main DoH + bootstrap Quad9 + fallback Google/Cloudflare todos de uma
+# vez) e é imune ao `cache_optimistic` do AdGuard, que mascara a queda quando o
+# domínio já está em cache.
+#
+# Chart de terceiro (prometheus-community) — o repo secret `prometheus-community`
+# já existe em argocd (criado pelo prometheus-stack/01-repo-secret.yaml). Aplicar
+# com `kubectl apply -f` (igual 03-certificate.yaml/04-ingress.yaml do
+# prometheus-stack), porque o Application aponta para o chart e não para o repo.
+#
+# O Prometheus do cluster seleciona ServiceMonitor e PrometheusRule por
+# `matchLabels: release=kube-prometheus-stack` (namespaceSelector vazio = todos
+# os namespaces), por isso os labels abaixo.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: blackbox-exporter
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argoproj.io
+spec:
+  project: default
+  source:
+    chart: prometheus-blackbox-exporter
+    repoURL: https://prometheus-community.github.io/helm-charts
+    targetRevision: 11.20.0
+    helm:
+      releaseName: blackbox-exporter
+      values: |
+        # Nome curto e estável: vira o `jobLabel` do ServiceMonitor (job=blackbox-exporter).
+        fullnameOverride: blackbox-exporter
+
+        config:
+          modules:
+            # Um só módulo: DNS A via UDP, forçado em IPv4 e SEM fallback IPv6.
+            # O `preferred_ip_protocol: ip4` evita o probe otimizar p/ IPv6 (que
+            # neste host/roteador é o elo mais frágil — ver README, RA IPv6).
+            dns_udp_ip4:
+              prober: dns
+              timeout: 5s
+              dns:
+                query_name: example.com
+                query_type: A
+                preferred_ip_protocol: ip4
+                ip_protocol_fallback: false
+
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            memory: 64Mi
+
+        serviceMonitor:
+          enabled: true
+          defaults:
+            # Label que o Prometheus do cluster exige para selecionar o SM.
+            labels:
+              release: kube-prometheus-stack
+            module: dns_udp_ip4
+            interval: 30s
+            scrapeTimeout: 10s
+          targets:
+            - name: node-egress
+              url: 8.8.8.8
+              # Vira o label constante `probe="node-egress"` em todas as métricas
+              # do target (é o que o expr do alerta usa).
+              additionalMetricsRelabels:
+                probe: node-egress
+
+        prometheusRule:
+          enabled: true
+          additionalLabels:
+            release: kube-prometheus-stack
+          rules:
+            - alert: NodeDnsEgressDown
+              # 0 = probe falhou (timeout/SERVFAIL) — o node não fala com 8.8.8.8.
+              expr: probe_success{probe="node-egress"} == 0
+              for: 2m
+              labels:
+                severity: warning
+              annotations:
+                summary: "Node k8s-one sem egress DNS (8.8.8.8)"
+                description: >-
+                  O host perdeu conectividade DNS de saída. É a causa dos
+                  `dnsproxy: ... i/o timeout` em rajada no AdGuard (main DoH,
+                  bootstrap e fallback falham juntos). Verifique load/RAM do host
+                  `debian` (swap e OOM-killer) e o link WAN.
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

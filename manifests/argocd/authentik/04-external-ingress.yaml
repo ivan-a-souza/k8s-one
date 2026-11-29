@@ -38,6 +38,10 @@ metadata:
     haproxy.org/ingress.class: haproxy
     haproxy.org/ssl-cert-namespace: platform
     haproxy.org/ssl-cert: authentik-external-tls
+    # DESLIGA o redirect HTTP->HTTPS deste host: o túnel Cloudflare entrega em
+    # HTTP :80 (TLS termina na Cloudflare); com o redirect, o navegador voltaria
+    # por https e entraria em loop. O acesso interno via :443 segue com TLS.
+    haproxy.org/ssl-redirect: "false"
 spec:
   tls:
     - hosts:

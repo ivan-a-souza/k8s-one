@@ -12,10 +12,15 @@ services:
     # NÃO entram aqui: eles têm teto próprio no cgroup irmão `kubepods`
     # (memory.max ~9,4GiB, via enforceNodeAllocatable no kubelet).
     # `memswap_limit == mem_limit` => `memory.swap.max=0` no cgroup do container:
-    # o control plane não empurra o host para swap. Os 6g são folga larga sobre
-    # o uso real (~1,9GiB) para não OOMar o runtime/página de cache.
-    mem_limit: 6g
-    memswap_limit: 6g
+    # o control plane não empurra o host para swap. Os 3g são folga sobre o
+    # uso real (~1,9GiB) para não OOMar o runtime/página de cache.
+    mem_limit: 3g
+    memswap_limit: 3g
+    # Teto de CPU do CONTAINER (control plane: etcd/kube-apiserver/controller-manager/
+    # containerd). Os PODS não entram aqui — vivem no cgroup irmão `kubepods`.
+    # Envelope Fase 0 (desktop-first): control plane 1.0 + pods 1.5 = 2.5 vCPU,
+    # control plane 3g + pods 5g = 8 GiB. Cap dos pods: kubepods-cap.service/timer.
+    cpus: "1.0"
     environment:
       ARGOCD_VERSION: "${ARGOCD_VERSION:-v3.5.1}"
     tmpfs:
@@ -34,6 +39,9 @@ services:
       # efêmera do container). É o StorageClass default do cluster.
       - ./data/local-path:/opt/local-path-provisioner
       - ./data/tiles:/var/lib/tiles
+      # Source da API Naesquina (ns `naesquina`): espelhado do host para o pod
+      # via hostPath, com `tsx watch` para live-reload. Mount read-only.
+      - /home/ivan/Projects/naesquina/api:/var/lib/naesquina-api
       - ./manifests/built-in:/opt/manifests/built-in:ro
       - ./manifests/apps:/opt/manifests/apps:ro
       - ./manifests/networking:/opt/manifests/networking:ro
