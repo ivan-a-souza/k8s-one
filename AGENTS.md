@@ -124,8 +124,50 @@ Dentro do container o kubeconfig é `/etc/kubernetes/admin.conf`; no host use `.
   HAProxy ingress, cert-manager) → Argo CD → Applications. Secrets antes das Applications.
 - Backups com timestamp (`*.bak.*` e `backups/`) não vão para o Git; não "conserte" isso.
 
+## Orçamento de footprint (medido em 2026-11-29, pós-restart)
+
+O cluster tem **dois tetos independentes** e nenhum é negociável:
+
+| Cgroup | Teto | Em regime | Observação |
+|---|---|---|---|
+| `system.slice/docker-<id>.scope` (control plane) | `mem_limit: 6g` | ~2,1 GiB | etcd+apiserver+controller-manager+scheduler+kubelet+kube-proxy+containerd |
+| `kubepods` (pods) | 5 GiB | 3,3 GiB de working set (4,6 GiB cobrado com cache) | cap aplicado fora do kubelet — ver `configs/limits/` |
+
+Composição do working set dos pods (é este número que decide o que pode ligar):
+
+| Namespace | MiB | Maior consumidor |
+|---|---|---|
+| `platform` | 2218 | **litellm 1341** · authentik 478 · n8n 326 · 9router 73 |
+| `argocd` | 413 | application-controller |
+| `kube-system` | 209 | cilium 106 · operator 43 · envoy 20 · coredns 19 |
+| `haproxy-controller` | 113 | |
+| `networking` | 97 | adguard |
+| `metallb-system` | 87 | |
+| `cert-manager` | 86 | 3 pods (candidato a sair — `ANALISE-FOOTPRINT.md`) |
+| `data` | 78 | postgres 67 |
+
+Regra: **antes de ligar qualquer app, medir**. Um pod novo só entra se
+`kubectl top pods -A` continuar com ≥ 500 MiB de folga no `kubepods`. O
+`litellm` sozinho come 26% do teto de pods.
+
+## Apps parkeadas (replicas: 0 no Git)
+
+`opensearch`, `opensearch-dashboards`, `odoo`, `pgadmin`, `phoenix`, `headlamp`
+(+ seu `oauth2-proxy`), `tileserver`, `naesquina-api` e toda a stack
+`kube-prometheus-stack` (prometheus/alertmanager/grafana/kube-state-metrics/
+node-exporter/operator) estão **parkeadas**: `replicas: 0`/`enabled: false`
+comentado no manifesto, não escala manual. Religar = editar o Git, medir e
+só então sincronizar.
+
 ## Não faça
 
+- **`kubectl scale` manual.** O estado desejado é o Git. Scale manual é drift que
+  o `selfHeal` do Argo reverte (ou que fica invisível e apodrece, como os 11
+  Deployments que ficaram 59 dias em 0 sem ninguém saber). Para desligar uma app,
+  commite `replicas: 0`.
+- Baixar `mem_limit` do container para menos de 6g: em 3g o cgroup bate no teto
+  (`memory.events max=1190`, peak 3,0015GiB) e o `kube-controller-manager` — maior
+  alocador do boot — morre sem deixar log.
 - Trocar `targetRevision: main` para um branch pessoal nas Applications.
 - Usar `kubectl delete` em PVC/namespace com dado sem confirmar com o usuário.
 - Commitar `data/` (etcd, PKI, kubelet, Ceph) — são chaves e estado do cluster.

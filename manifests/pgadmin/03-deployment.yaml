@@ -27,7 +27,8 @@ metadata:
   labels:
     app: pgadmin
 spec:
-  replicas: 1
+  # PARKED (2026-11-29): ver ANALISE-FOOTPRINT.md §4.9.
+  replicas: 0
   strategy:
     type: Recreate
   selector:

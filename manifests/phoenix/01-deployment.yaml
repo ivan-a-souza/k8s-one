@@ -16,7 +16,8 @@ metadata:
   labels:
     app: phoenix
 spec:
-  replicas: 1
+  # PARKED (2026-11-29): ver ANALISE-FOOTPRINT.md §4.9.
+  replicas: 0
   # Recreate, não RollingUpdate: com 1 réplica e um nó só, maxSurge subiria dois
   # Phoenix ao mesmo tempo (~500 MiB cada) num host que não tem essa folga.
   strategy:

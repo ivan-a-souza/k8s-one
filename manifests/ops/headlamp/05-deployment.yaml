@@ -6,7 +6,9 @@ metadata:
   labels:
     app: headlamp
 spec:
-  replicas: 1
+  # PARKED (2026-11-29): Headlamp parkeado junto do seu oauth2-proxy —
+  # ver ANALISE-FOOTPRINT.md §4.9.
+  replicas: 0
   selector:
     matchLabels:
       app: headlamp

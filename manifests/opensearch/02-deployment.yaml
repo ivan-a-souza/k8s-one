@@ -17,7 +17,10 @@ metadata:
   labels:
     app: opensearch
 spec:
-  replicas: 1
+  # PARKED (2026-11-29): desligado para caber no cap de memória dos pods —
+  # ver ANALISE-FOOTPRINT.md §4.9. Religar exige medir com `kubectl top pods`
+  # antes; NÃO usar `kubectl scale` (drift: o Argo reverte no próximo sync).
+  replicas: 0
   strategy:
     type: Recreate
   selector:

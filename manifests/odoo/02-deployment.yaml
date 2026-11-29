@@ -18,7 +18,8 @@ metadata:
   labels:
     app: odoo
 spec:
-  replicas: 1
+  # PARKED (2026-11-29): ver ANALISE-FOOTPRINT.md §4.9.
+  replicas: 0
   # Recreate: o filestore é ReadWriteOnce e o nó é único. Com RollingUpdate o
   # maxSurge tentaria subir um segundo pod disputando o mesmo PVC (mesmo
   # raciocínio do postgres e do vaultwarden).

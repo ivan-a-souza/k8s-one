@@ -18,7 +18,9 @@ metadata:
   labels:
     app: oauth2-proxy
 spec:
-  replicas: 1
+  # PARKED (2026-11-29): o oauth2-proxy do Headlamp cai junto (o Headlamp é o
+  # único upstream dele) — ver ANALISE-FOOTPRINT.md §4.9.
+  replicas: 0
   selector:
     matchLabels:
       app: oauth2-proxy

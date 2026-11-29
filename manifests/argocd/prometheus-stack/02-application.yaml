@@ -15,9 +15,15 @@ spec:
       releaseName: kube-prometheus-stack
       values: |
         # Ajustes para single-node k8s-one (23GB RAM host, local-path default)
+        # PARKED (2026-11-29): a stack de monitoring foi desligada para caber no
+        # cap de memória dos pods (ANALISE-FOOTPRINT.md §4.9). Enquanto prometheus
+        # estiver em 0 réplicas, kubectl top/HPA usam o metrics-server (built-in),
+        # não o Prometheus. Para religar: voltar replicas para 1 e medir com
+        # `kubectl top pods -n monitoring` — com retention curta (3d) e
+        # retentionSize (1Gi), senão o PVC de 20Gi enche.
         prometheus:
           prometheusSpec:
-            replicas: 1
+            replicas: 0
             retention: 7d
             resources:
               requests:
@@ -33,7 +39,7 @@ spec:
                     requests:
                       storage: 20Gi
         alertmanager:
-          enabled: true
+          enabled: false
           alertmanagerSpec:
             replicas: 1
             resources:
@@ -42,6 +48,8 @@ spec:
               limits:
                 memory: 256Mi
         grafana:
+          # PARKED (2026-11-29): ANÁLISE-FOOTPRINT.md §4.9 (a stack inteira está off).
+          replicas: 0
           # Senha vem do Secret gitignored (secrets/grafana-admin.yaml),
           # criado por scripts/create-secrets.sh. Nunca embutir aqui.
           # Continua valendo depois do SSO: é o login de emergência (não passa
@@ -165,9 +173,11 @@ spec:
             dashboards:
               enabled: true
         nodeExporter:
-          enabled: true
+          # PARKED: sem Prometheus não há quem raspe o node-exporter.
+          enabled: false
         kubeStateMetrics:
-          enabled: true
+          # PARKED: idem node-exporter.
+          enabled: false
         prometheus-node-exporter:
           resources:
             requests:
@@ -181,6 +191,8 @@ spec:
             limits:
               memory: 256Mi
         prometheusOperator:
+          # PARKED: sem Prometheus/Alertmanager não há CR para reconciliar.
+          replicas: 0
           resources:
             requests:
               cpu: 50m
