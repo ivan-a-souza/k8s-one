@@ -76,6 +76,14 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 10
             failureThreshold: 5
+      # O nó é único e compartilha RAM com o desktop: quando o kubelet marca
+      # MemoryPressure ele adiciona NoSchedule e pods novos ficam Pending
+      # (aconteceu no rollout de 2026-12-06, cofre fora do ar). Vaultwarden usa
+      # ~40Mi, então toleramos a taint e deixamos a eviction normal agir.
+      tolerations:
+        - key: node.kubernetes.io/memory-pressure
+          operator: Exists
+          effect: NoSchedule
       volumes:
         - name: data
           persistentVolumeClaim:
