@@ -33,7 +33,7 @@ spec:
     spec:
       containers:
         - name: vaultwarden
-          image: vaultwarden/server@sha256:19d37163b917f46a69fab8570ce6e2028524de3f77eda6fbcec3aa7cbefc88b4
+          image: vaultwarden/server@sha256:4fe17f415f90087377d37c755e0ea3cf189dcc6794e49cdd2a9adbb4937d9e1f
           imagePullPolicy: IfNotPresent
           envFrom:
             # ADMIN_TOKEN, SIGNUPS_ALLOWED, DOMAIN, ROCKET_PORT.
@@ -54,21 +54,28 @@ spec:
               cpu: "500m"
               memory: 256Mi
           # /alive é barato (não toca banco); /health faz round-trip no DB.
+          # initialDelay 15s: o pod leva alguns segundos para abrir a porta e o
+          # nó compartilha CPU com o desktop — probe cedo demais marcava
+          # Unhealthy e derrubava o container (43 restarts observados em
+          # 2026-11-29, 227 eventos Unhealthy).
           readinessProbe:
             httpGet:
               path: /alive
               port: http
-            initialDelaySeconds: 5
+            initialDelaySeconds: 15
             periodSeconds: 10
+            failureThreshold: 5
           livenessProbe:
             httpGet:
               path: /alive
               port: http
             # Timeouts com folga: o nó compartilha CPU com o desktop inteiro
-            # (mesmo motivo dos probes do LiteLLM).
+            # (mesmo motivo dos probes do LiteLLM). initialDelay é obrigatório
+            # aqui: sem ele o liveness corre junto com o start do processo.
+            initialDelaySeconds: 30
             periodSeconds: 30
             timeoutSeconds: 10
-            failureThreshold: 6
+            failureThreshold: 5
       volumes:
         - name: data
           persistentVolumeClaim:
