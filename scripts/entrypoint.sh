@@ -353,26 +353,46 @@ resolvConf: /etc/resolv.conf
 rotateCertificates: false
 serverTLSBootstrap: false
 failSwapOn: false
-# Limites "nativos" do k8s-one (protege o host 23Gi/4cpu):
-#  - capacidade reportada = memoria do HOST -> reservas grandes "mentem" pro
-#    scheduler (allocatable = 23.2Gi - 12Gi - 2Gi - 1Gi = ~8.2Gi mem / 3 cpu).
-#  - enforceNodeAllocatable: [pods] faz o kubelet escrever as reservas no cgroup
-#    kubepods, que vira o teto real de memoria dos pods: memory.max =
-#    capacidade - reservas (9440Mi) = allocatable + a margem de eviction de 1Gi.
-#    CPU nao ganha quota (cpu.max = max), entao pods podem estourar os 3 cores
-#    se o host estiver ocioso. Driver e cgroupfs, entao o path e
-#    /sys/fs/cgroup/kubepods (sem .slice).
-#  - evictionHard protege o host quando a memoria disponivel cai.
-enforceNodeAllocatable:
-  - pods
+# ── Memória: UM único dono do teto dos pods ───────────────────────────────
+# A capacidade continua sendo a do HOST (o kubelet lê /proc/meminfo, que não é
+# namespaced) — o que mente é o allocatable. As reservas abaixo são calculadas
+# para que allocatable ≈ 7.7Gi, logo acima do memory.max que o
+# configs/limits/kubepods-cap.sh escreve no cgroup kubepods a cada 60s (7.5Gi):
+#   23.2Gi (host) - 14Gi (systemReserved) - 1Gi (kubeReserved) - 0.5Gi (evict)
+#   ≈ 7.7Gi
+# Antes eram 12Gi + 2Gi => 8.2Gi anunciados para um teto real de 5Gi: o
+# scheduler aceitava 3Gi de requests que não existiam. A reserva de 14Gi é o
+# que fica para o desktop (23.2 - 7.7 - 6 do control plane ≈ 9.5Gi).
+# CPU: 4 - 750m (system) - 250m (kube) = 3.0 anunciados para um cpu.max de 2.8.
+# `enforceNodeAllocatable` foi REMOVIDO de propósito: com `pods` o kubelet
+# reescrevia o memory.max do kubepods e calculava o sinal de eviction dentro
+# dele — com o cap em 5Gi e o uso + cache perto disso, o nó ganhava a taint
+# `node.kubernetes.io/memory-pressure:NoSchedule` e parava de agendar pods
+# (4 pods Pending observados). O teto agora é só o do kubepods-cap.sh; o
+# kubelet apenas reporta a verdade e evicta por `memory.available` do nó.
 kubeReserved:
   cpu: 250m
-  memory: 2Gi
+  memory: 1Gi
 systemReserved:
   cpu: 750m
-  memory: 12Gi
+  memory: 14Gi
 evictionHard:
-  memory.available: 1Gi
+  memory.available: 512Mi
+# ── GC e escala (footprint) ───────────────────────────────────────────────
+# maxPods 40: o cluster tem ~26 pods; 110 (default) só aumenta o bookkeeping
+# por pod do kubelet/cilium.
+maxPods: 40
+# terminatedPodGCThreshold: sem isto cada boot deixava pods Completed/Unknown
+# para trás (chegou a 30). O threshold padrão (12500) nunca dispara aqui.
+terminatedPodGCThreshold: 20
+# Imagens: o imagefs é ./data/containerd (13GiB antes do prune, 7GiB depois).
+# GC em 70/50% mantém o disco sob controle sem re-puxar imagem toda hora.
+imageGCHighThresholdPercent: 70
+imageGCLowThresholdPercent: 50
+imageMinimumGCAge: 2h
+# Pulls em paralelo: com o pool de imagens já quente, o boot antigo
+# serializava 26 pulls.
+serializeImagePulls: false
 EOF
 )
 
@@ -408,8 +428,13 @@ wait_for_socket() {
 
 wait_for_url() {
   local url=$1 tries=${2:-120}
+  # -f: falha em HTTP >= 400. Sem ele, /healthz respondendo 500 (checks ainda
+  # pendentes no boot) contava como "ready" — o kube-controller-manager então
+  # subia, esperava 10s o apiserver ficar healthy e MORRIA com
+  # "Error building controller context: failed to wait for apiserver being
+  # healthy". Era essa a morte silenciosa do incidente de 2026-11-29.
   while [ $tries -gt 0 ]; do
-    if curl -sk "$url" >/dev/null 2>&1; then return 0; fi
+    if curl -skf "$url" >/dev/null 2>&1; then return 0; fi
     sleep 1; tries=$((tries - 1))
   done
   die "Timeout waiting for $url"
@@ -475,6 +500,10 @@ start_etcd() {
   etcd \
     --name="$NODE_NAME" \
     --data-dir=/var/lib/etcd \
+    --auto-compaction-mode=periodic \
+    --auto-compaction-retention=1h \
+    --snapshot-count=10000 \
+    --quota-backend-bytes=536870912 \
     --advertise-client-urls=https://127.0.0.1:2379 \
     --listen-client-urls=https://127.0.0.1:2379 \
     --listen-peer-urls=https://127.0.0.1:2380 \
@@ -528,6 +557,9 @@ start_apiserver() {
     --requestheader-extra-headers-prefix=X-Remote-Extra- \
     --requestheader-group-headers=X-Remote-Group \
     --requestheader-username-headers=X-Remote-User \
+    --event-ttl=1h \
+    --max-requests-inflight=200 \
+    --profiling=false \
     --secure-port=$API_PORT \
     --service-account-issuer=https://kubernetes.default.svc.cluster.local \
     --service-account-key-file="$PKI/sa.pub" \
@@ -542,8 +574,14 @@ start_apiserver() {
 }
 
 start_controller_manager() {
-  log "Starting kube-controller-manager..."
-  kube-controller-manager \
+  # Retry em vez de morrer: o CM desiste em 10s se o apiserver não estiver
+  # healthy, e o boot pode passar pelo /healthz ainda instável. Sem isto, uma
+  # janela de segundos custa um boot inteiro (ou, com o supervisor, um ciclo de
+  # restart do container).
+  local attempt
+  for attempt in 1 2 3; do
+    log "Starting kube-controller-manager (tentativa $attempt)..."
+    kube-controller-manager \
     --allocate-node-cidrs=true \
     --authentication-kubeconfig="$KUBE/controller-manager.conf" \
     --authorization-kubeconfig="$KUBE/controller-manager.conf" \
@@ -554,15 +592,29 @@ start_controller_manager() {
     --cluster-signing-key-file="$PKI/ca.key" \
     --controllers='*,bootstrapsigner,tokencleaner' \
     --kubeconfig="$KUBE/controller-manager.conf" \
+    --concurrent-deployment-syncs=2 \
+    --concurrent-gc-syncs=2 \
+    --concurrent-replicaset-syncs=2 \
     --leader-elect=false \
+    --node-monitor-period=20s \
     --requestheader-client-ca-file="$PKI/front-proxy-ca.crt" \
     --root-ca-file="$PKI/ca.crt" \
     --service-account-private-key-file="$PKI/sa.key" \
     --service-cluster-ip-range="$SERVICE_CIDR" \
+    --terminated-pod-gc-threshold=20 \
     --use-service-account-credentials=true >> "$(component_log kube-controller-manager)" 2>&1 &
-  CONTROLLER_MANAGER_PID=$!
-  PIDS+=("$CONTROLLER_MANAGER_PID")
-  log "kube-controller-manager started."
+    CONTROLLER_MANAGER_PID=$!
+    # process_alive lê /proc/<pid>/cmdline: zumbi tem cmdline vazio e não conta.
+    sleep 5
+    if process_alive kube-controller-manager; then
+      PIDS+=("$CONTROLLER_MANAGER_PID")
+      log "kube-controller-manager started (pid $CONTROLLER_MANAGER_PID)."
+      return 0
+    fi
+    log "WARN: kube-controller-manager saiu no start (ver $LOG_DIR/kube-controller-manager.log prev)"
+    wait "$CONTROLLER_MANAGER_PID" 2>/dev/null || true
+  done
+  die "kube-controller-manager não subiu após 3 tentativas"
 }
 
 start_scheduler() {
@@ -691,6 +743,17 @@ cleanup_stale_state() {
 
   # Pods in Unknown phase — force-recreate so they pick up fresh tokens
   $kc delete pods -A --field-selector=status.phase=Unknown --force --grace-period=0 2>/dev/null || true
+
+  # ContainerStatusUnknown NÃO tem phase Unknown: o pod continua com phase
+  # Running e só o container está morto sem o kubelet saber — o field selector
+  # acima nunca o pega. Sem isto, cada boot deixava 3-5 pods assim para trás
+  # (eram 11 depois de um restart).
+  local stale
+  for stale in $($kc get pods -A \
+      -o go-template='{{range .items}}{{$pod := .}}{{range .status.containerStatuses}}{{if eq .state.terminated.reason "ContainerStatusUnknown"}}{{$pod.metadata.namespace}}/{{$pod.metadata.name}}{{"\n"}}{{end}}{{end}}{{end}}' \
+      2>/dev/null | sort -u); do
+    $kc -n "${stale%%/*}" delete pod "${stale##*/}" --force --grace-period=0 2>/dev/null || true
+  done
 
   # cilium-secrets stuck in Terminating (interrupted reinstall) — drop finalizers
   if $kc get ns cilium-secrets >/dev/null 2>&1; then
@@ -883,6 +946,12 @@ apply_manifests() {
       --set cluster.id=1 \
       --set kubeProxyReplacement=false \
       --set ipam.operator.clusterPoolIPv4PodCIDRList="$CLUSTER_CIDR" \
+      --set l7Proxy=false \
+      --set envoy.enabled=false \
+      --set hubble.enabled=false \
+      --set operator.replicas=1 \
+      --set resources.requests.memory=96Mi \
+      --set resources.limits.memory=384Mi \
       --wait 2>&1; then
       if ! $kc -n kube-system get ds cilium >/dev/null 2>&1; then
         log "FATAL: Cilium is not available and install failed"
@@ -966,8 +1035,11 @@ apply_manifests() {
       log "WARN: install.yaml vendorizado é $pinned, mas ARGOCD_VERSION=$ARGOCD_VERSION"
       log "WARN: rode o curl do cabeçalho de $argo_install para re-vendorizar"
     fi
-    apply_or_die "Argo CD $ARGOCD_VERSION (install.yaml vendorizado)" \
-      $kc apply --server-side --force-conflicts -n argocd -f "$argo_install"
+    # -k (e não -f) porque o kustomization.yaml do kit declara REPLICAS
+    # explícitas para os 6 workloads do Argo — o install.yaml upstream não as
+    # declara, e por isso um `kubectl scale` manual sobrevivia a todo boot.
+    apply_or_die "Argo CD $ARGOCD_VERSION (kit com réplicas declaradas)" \
+      $kc apply --server-side --force-conflicts -n argocd -k "$MANIFESTS/built-in/argocd"
   else
     log "WARN: install.yaml vendorizado ausente; baixando da URL upstream"
     apply_or_die "Argo CD $ARGOCD_VERSION (install.yaml da URL)" \
@@ -985,6 +1057,9 @@ apply_manifests() {
   # merge patch (idempotente). O client secret fica no Secret `argocd-oidc`
   # (criado por scripts/create-secrets.sh); o rootCA do mkcert vai inline no
   # oidc-patch. Ver os comentarios em manifests/built-in/argocd/.
+  apply_or_die "patch argocd-cm (timeout.reconciliation)" \
+    $kc -n argocd patch cm argocd-cm --type merge \
+    --patch-file "$MANIFESTS/built-in/argocd/settings-patch.yaml"
   apply_optional "patch argocd-cm (OIDC)" \
     $kc -n argocd patch cm argocd-cm --type merge \
     --patch-file "$MANIFESTS/built-in/argocd/oidc-patch.yaml"
@@ -1010,15 +1085,13 @@ apply_manifests() {
   log "Verificando o cluster antes de anunciar READY..."
   verify_cluster || die "gate de sanidade falhou (ver $LOG_DIR/*.log)"
 
-  # Prune dos órfãos: `kubectl apply` nunca apaga, então o que sai do Git fica
-  # no cluster para sempre. Aqui é só o RELATÓRIO (dry-run) — apagar no boot
-  # seria imprevisível. Para limpar: scripts/gc-builtin.sh --apply.
-  if [ -x /scripts/gc-builtin.sh ]; then
-    log "Órfãos nos kits (dry-run do prune):"
-    MANIFESTS_DIR="$MANIFESTS" KUBECONFIG="$KUBE/admin.conf" \
-      /scripts/gc-builtin.sh 2>&1 | grep -E 'órfão|gc-builtin:' | sed 's/^/  /' \
-      || log "WARN: gc-builtin.sh falhou"
-  fi
+  # O prune dos órfãos NÃO roda no boot: a varredura completa custa ~19s de
+  # boot (cache de discovery frio a cada start) para, no caso normal, reportar
+  # "0 órfãos". Prune é operação de manutenção, não de boot:
+  #   scripts/gc-builtin.sh            # relatório (dry-run)
+  #   scripts/gc-builtin.sh --apply    # poda
+  #   scripts/deploy-apps.sh --prune   # aplica o domínio e poda
+  #   scripts/doctor.sh                # relatório dentro do health check
 
   log "============================================="
   log "  K8s-One cluster is READY!"
