@@ -1,0 +1,84 @@
+# CloakBrowser Manager — Deployment.
+#
+# Migrado do Compose (`~/Projects/infra/docker-compose.yaml`, serviço
+# `cloakmanager`). Detalhes que vieram do container original:
+#   - porta 8080 (bind era 127.0.0.1:8080 no host);
+#   - /dev/shm de 64 MiB (ShmSize do docker) — Chromium morre sem shm;
+#   - dado em /data (profiles.db + profiles/<uuid>).
+#
+# Roda como root de propósito: no host os diretórios de perfil em
+# `cloakmanager/data/profiles/*` são owned by root, e um `runAsNonRoot: true`
+# faria o pod subir e falhar no primeiro write (Playwright não abre perfil).
+#
+# Acesso: Service NodePort 30808 + publicação loopback no compose do k8s-one
+# (`127.0.0.1:8080:30808`), então quem já aponta para 127.0.0.1:8080 no host
+# continua funcionando sem mudar nada.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloakmanager
+  namespace: cloakmanager
+  labels:
+    app: cloakmanager
+spec:
+  replicas: 1
+  # Recreate: PVC ReadWriteOnce + shm em emptyDir; um RollingUpdate tentaria
+  # dois pods no mesmo volume num nó único.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: cloakmanager
+  template:
+    metadata:
+      labels:
+        app: cloakmanager
+    spec:
+      containers:
+        - name: cloakmanager
+          image: cloakhq/cloakbrowser-manager:v0.2.1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: shm
+              mountPath: /dev/shm
+          resources:
+            # Requests mínimos de propósito: o nó tem allocatable de 3 CPU e já
+            # está em ~2,9 CPU de requests (litellm/authentik são Guaranteed).
+            # Request alto aqui deixava o pod Pending por "Insufficient cpu".
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          # Sem /healthz documentado: a raiz responde 200/302 quando o serviço
+          # está de pé. initialDelay generoso porque o node divide CPU com o
+          # desktop.
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: cloakmanager-data
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi

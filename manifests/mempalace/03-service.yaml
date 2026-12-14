@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: mempalace
+  namespace: mempalace
+spec:
+  # NodePort fixo: o compose do k8s-one publica 127.0.0.1:5001:30501, então
+  # Hermes, pi, mempalace-ui e qualquer cliente do host continuam usando
+  # exatamente `http://127.0.0.1:5001/mcp`.
+  type: NodePort
+  selector:
+    app: mempalace
+  ports:
+    - name: http
+      port: 5001
+      targetPort: http
+      nodePort: 30501

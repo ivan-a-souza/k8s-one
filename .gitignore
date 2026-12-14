@@ -18,6 +18,9 @@ manifests/data/*/secrets/
 manifests/platform/*/secrets/
 manifests/argocd/*/secrets/
 manifests/postgres/*/secrets/
+manifests/mempalace/secrets/
+manifests/cloakmanager/secrets/
+manifests/keda/*/secrets/
 
 # Docker
 .env

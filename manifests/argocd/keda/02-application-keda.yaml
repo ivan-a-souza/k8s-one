@@ -1,0 +1,57 @@
+# Argo CD Application do KEDA (core) — ns `keda`.
+#
+# KEDA deixa `naesquina-api` e `tileserver` em 0 réplicas e os acorda por
+# demanda. O core sozinho escuta eventos/CPU; o scale-from-zero por HTTP é
+# responsabilidade do add-on (`03-application-http-addon.yaml`).
+#
+# Recursos apertados de propósito: o nó é single-node e o cgroup `kubepods` tem
+# teto de 5 GiB (ver ANALISE-FOOTPRINT.md). Defaults do chart são 1 CPU/1 GiB de
+# limit por componente — inaceitáveis aqui.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: keda
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argoproj.io
+spec:
+  project: default
+  source:
+    chart: keda
+    repoURL: https://kedacore.github.io/charts
+    targetRevision: 2.21.1
+    helm:
+      releaseName: keda
+      values: |
+        # Webhook de validação é opcional: um pod a menos e ~30Mi de teto.
+        webhooks:
+          enabled: false
+        # PDB não protege nada em nó único — só atrapalha drain/upgrade.
+        podDisruptionBudget:
+          operator: {}
+          metricServer: {}
+        resources:
+          operator:
+            requests:
+              cpu: 5m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 160Mi
+          metricServer:
+            requests:
+              cpu: 5m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 96Mi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: keda
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

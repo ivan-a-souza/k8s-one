@@ -1,0 +1,27 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mempalace
+  namespace: mempalace
+  annotations:
+    haproxy.org/ingress.class: haproxy
+    haproxy.org/ssl-cert-namespace: mempalace
+    haproxy.org/ssl-cert: mempalace-tls
+    # JSON-RPC de busca semântica pode demorar no cold path do ChromaDB.
+    haproxy.org/timeout-server: "120s"
+spec:
+  tls:
+    - hosts:
+        - mempalace.lan
+      secretName: mempalace-tls
+  rules:
+    - host: mempalace.lan
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: mempalace
+                port:
+                  name: http

@@ -152,3 +152,9 @@ create_phoenix_telemetry_secret() {
     | "${KC[@]}" apply -f -
 }
 create_phoenix_telemetry_secret
+# mempalace — env do MCP (MEMPALACE_MCP_HTTP_TOKEN, HOME, XDG_CACHE_HOME).
+# Migrado do Compose `~/Projects/infra/mempalace` em 14/12/2026: a fonte
+# gitignored continua sendo o .env de lá, copiado para
+# manifests/mempalace/secrets/mempalace.env.
+apply_env_secret mempalace mempalace-env manifests/mempalace/secrets/mempalace.env
+echo "OK: secrets aplicados (mempalace)."

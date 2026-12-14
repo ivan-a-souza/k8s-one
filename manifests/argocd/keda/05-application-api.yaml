@@ -1,0 +1,26 @@
+# Argo CD Application do scale-to-zero da API NaEsquina.
+#
+# Vive no ns `naesquina` porque `HTTPScaledObject.spec.scaleTargetRef` NÃO tem
+# campo de namespace: o alvo é sempre o do namespace do CR. O Deployment e o
+# Service referenciados aqui moram em `manifests/apps/naesquina-api/` (bind
+# mount, gitignored) — esta Application gerencia só o CR.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: keda-api
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ivan-a-souza/k8s-one.git
+    targetRevision: main
+    path: manifests/keda/api
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: naesquina
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

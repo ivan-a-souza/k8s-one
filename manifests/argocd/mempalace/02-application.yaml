@@ -1,0 +1,31 @@
+# Argo CD Application do MemPalace MCP.
+#
+# Migrado do Compose `~/Projects/infra/mempalace` (o container que servia os
+# agentes no host). Só o PVC é protegido contra prune; o resto é recriável.
+#
+# A imagem `mempalace:3.11.0` NÃO existe em registry: é importada no containerd
+# do cluster (`docker save mempalace:3.11.0 | docker exec -i k8s-one ctr -n
+# k8s.io images import -`). Isso persiste porque `./data/containerd` é bind
+# mount no docker-compose do k8s-one.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mempalace
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ivan-a-souza/k8s-one.git
+    targetRevision: main
+    path: manifests/mempalace
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: mempalace
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

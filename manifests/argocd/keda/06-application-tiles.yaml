@@ -1,0 +1,25 @@
+# Argo CD Application do scale-to-zero do TileServer GL.
+#
+# Mesmo desenho do `keda-api`: o CR vive no ns do app porque
+# `scaleTargetRef` não tem namespace. Deployment/Service em
+# `manifests/apps/tileserver/` (bind mount) ficam em `replicas: 0`.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: keda-tiles
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ivan-a-souza/k8s-one.git
+    targetRevision: main
+    path: manifests/keda/tiles
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: tileserver
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

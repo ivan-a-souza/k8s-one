@@ -1,0 +1,26 @@
+# Argo CD Application do CloakBrowser Manager.
+#
+# Migrado do Docker Compose do host. Só o PVC é protegido contra prune (o dado
+# é perfil de browser); Deployment/Service são descartáveis e recriáveis.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cloakmanager
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ivan-a-souza/k8s-one.git
+    targetRevision: main
+    path: manifests/cloakmanager
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cloakmanager
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

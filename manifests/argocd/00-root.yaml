@@ -1,0 +1,42 @@
+# App-of-apps do k8s-one.
+#
+# Fecha o ciclo GitOps: até 14/12/2026 as Applications de `manifests/argocd/`
+# eram aplicadas à mão (`kubectl apply`), então o Argo CD gerenciava os apps mas
+# ninguém gerenciava o Argo CD. Esta Application faz `manifests/argocd/` ser o
+# estado desejado do próprio Argo.
+#
+# ⚠️ `prune: false` DE PROPÓSITO: com prune ligado aqui, remover um arquivo de
+# `manifests/argocd/` apagaria a Application — e, por consequência, os recursos
+# dela (finalizer resources-finalizer.argoproj.io). Um delete acidental num
+# arquivo viraria perda de app inteiro. Prune continua valendo nas Applications
+# filhas, que têm escopo pequeno.
+#
+# `selfHeal: true` mantém sync de quem editar uma Application fora do Git.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: k8s-one-root
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ivan-a-souza/k8s-one.git
+    targetRevision: main
+    path: manifests/argocd
+    directory:
+      recurse: true
+      # Só os arquivos de Application. O diretório também guarda manifests
+      # soltos aplicados à mão (repo-secrets dos charts Helm, blueprint do
+      # authentik, Ingress externo, Certificate do monitoring) e o próprio
+      # 00-root.yaml — sem o filtro, o app-of-apps adotaria tudo isso no ns
+      # `argocd` e se auto-gerenciaria.
+      include: "*/*application*.yaml"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true

@@ -1,0 +1,19 @@
+# MemPalace — palácio (ChromaDB + SQLite + tunnels.json/hallways.json).
+# Migrado de ~/Projects/infra/mempalace/data (224 MiB) em 14/12/2026.
+#
+# Prune=false é obrigatório: é a memória de longo prazo dos agentes. Nem prune
+# de sync nem exclusão da Application podem apagar este volume.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mempalace-data
+  namespace: mempalace
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi

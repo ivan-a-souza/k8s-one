@@ -1,0 +1,43 @@
+# Ingress dos hosts que passam pelo interceptor do KEDA HTTP Add-on.
+#
+# TLS termina na Cloudflare; o trecho cloudflared -> interceptor -> pod é HTTP
+# :80. Sem redirect para HTTPS (loop).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api-keda
+  namespace: keda
+  annotations:
+    haproxy.org/ingress.class: haproxy
+spec:
+  rules:
+    - host: api.naesquina.com.br
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: keda-add-ons-http-interceptor-proxy
+                port:
+                  number: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tiles-keda
+  namespace: keda
+  annotations:
+    haproxy.org/ingress.class: haproxy
+spec:
+  rules:
+    - host: tiles.naesquina.com.br
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: keda-add-ons-http-interceptor-proxy
+                port:
+                  number: 8080

@@ -1,0 +1,24 @@
+# HTTPScaledObject do TileServer GL — 0 réplicas em repouso.
+#
+# O tileserver carrega o .mbtiles em memória no boot (256Mi de limit), então
+# `scaledownPeriod` alto (900s = 15 min) evita recarregar o mapa a cada
+# rajada de requests de tiles.
+apiVersion: http.keda.sh/v1alpha1
+kind: HTTPScaledObject
+metadata:
+  name: tileserver
+  namespace: tileserver
+spec:
+  hosts:
+    - tiles.naesquina.com.br
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: tileserver
+    service: tileserver
+    port: 80
+  replicas:
+    min: 0
+    max: 1
+  scaledownPeriod: 900
+  targetPendingRequests: 100

@@ -1,0 +1,70 @@
+# Argo CD Application do KEDA HTTP Add-on — ns `keda`.
+#
+# O interceptor é quem recebe o request quando o app está em 0 pods: segura a
+# conexão, pede o scale para o KEDA e faz proxy quando o pod fica Ready.
+#
+# `scaler.replicas: 1` (default do chart é 3) e `interceptor.replicas.min: 1`
+# (default 3) pelo mesmo motivo do core: nó único, cap de 5 GiB.
+#
+# `interceptor.readinessTimeout: 45s` = quanto o request fica pendurado
+# esperando o cold start. Sem isso o default é "desabilitado" e o cliente espera
+# indefinidamente (ou desiste com 504 na Cloudflare, que corta em 100s).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: keda-http-addon
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argoproj.io
+spec:
+  project: default
+  source:
+    chart: keda-add-ons-http
+    repoURL: https://kedacore.github.io/charts
+    targetRevision: 0.16.0
+    helm:
+      releaseName: keda-add-ons-http
+      values: |
+        operator:
+          replicas: 1
+          resources:
+            requests:
+              cpu: 5m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+        scaler:
+          replicas: 1
+          resources:
+            requests:
+              cpu: 5m
+              memory: 24Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+        interceptor:
+          replicas:
+            min: 1
+            max: 1
+          # Cold start medido: naesquina-api ~65s (node/tsx), tileserver ~90s
+          # (carrega o .mbtiles). 45s abortava a espera e o cliente via 504.
+          # 85s cabe no limite de 100s do proxy da Cloudflare.
+          readinessTimeout: "85s"
+          resources:
+            requests:
+              cpu: 5m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 96Mi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: keda
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

@@ -1,0 +1,28 @@
+# HTTPScaledObject da API NaEsquina — 0 réplicas em repouso.
+#
+# O Deployment `naesquina-api` (manifests/apps/, bind mount) fica em
+# `replicas: 0`. Quem manda no número de réplicas a partir daqui é o KEDA: ele
+# cria um ScaledObject apontando para o Deployment e escala 0 -> 1 no primeiro
+# request que chega no interceptor.
+#
+# `scaledownPeriod: 300` = 5 min ociosos antes de voltar a 0 (o boot do node tsx
+# não é barato; 5 min evita ping-pong de cold start).
+apiVersion: http.keda.sh/v1alpha1
+kind: HTTPScaledObject
+metadata:
+  name: naesquina-api
+  namespace: naesquina
+spec:
+  hosts:
+    - api.naesquina.com.br
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: naesquina-api
+    service: naesquina-api
+    port: 80
+  replicas:
+    min: 0
+    max: 1
+  scaledownPeriod: 300
+  targetPendingRequests: 100

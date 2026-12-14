@@ -1,0 +1,20 @@
+# CloakBrowser Manager — perfis de browser + profiles.db.
+# Migrado do Docker Compose (~/Projects/infra/cloakmanager/data, 3,4 GiB) em
+# 14/12/2026. 6Gi dá folga para o crescimento das sessões.
+#
+# Prune=false: perfil de browser é estado de trabalho do usuário; o Argo não
+# pode apagar o volume por remoção de manifesto ou exclusão da Application.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cloakmanager-data
+  namespace: cloakmanager
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 6Gi

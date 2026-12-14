@@ -1,0 +1,33 @@
+# Argo CD Application da borda HTTP dos apps com scale-to-zero.
+#
+# Os Ingress de `api.naesquina.com.br` e `tiles.naesquina.com.br` saem do
+# namespace de cada app e passam a viver no ns `keda`, apontando para o
+# interceptor. Motivo: backend de Ingress NÃO cruza namespace, então um Ingress
+# no ns do app não alcança `keda-add-ons-http-interceptor-proxy`. A alternativa
+# (Service `ExternalName` no ns do app) depende de resolução DNS no HAProxy —
+# menos previsível do que simplesmente manter o Ingress onde o backend está.
+#
+# O interceptor escolhe o destino por `Host` (via HTTPScaledObject), então ele é
+# a borda HTTP desses dois hosts: quem manda no roteamento é o CR, não o Ingress.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: keda-ingress
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ivan-a-souza/k8s-one.git
+    targetRevision: main
+    path: manifests/keda/ingress
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: keda
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

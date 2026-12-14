@@ -1,0 +1,109 @@
+# MemPalace MCP (transporte HTTP) — Deployment.
+#
+# Migrado do Compose `~/Projects/infra/mempalace` (container `mempalace-mcp`).
+# NÃO usa KEDA de propósito: é dependência SÍNCRONA dos agentes (Hermes, pi,
+# mempalace-ui). Um MCP que dorme e acorda com ChromaDB/SQLite no caminho
+# crítico só produz timeout e risco de escrita interrompida — o `restart:
+# always` + `stop_grace_period: 30s` do Compose existiam justamente por causa
+# de um palácio corrompido em 07/12/2026.
+#
+# Diferenças deliberadas em relação ao Compose:
+#   - `terminationGracePeriodSeconds: 60` (era 30): ChromaDB fecha de forma
+#     limpa antes do SIGKILL;
+#   - /tmp/.cache em emptyDir: é cache descartável, não estado;
+#   - `securityContext.runAsUser 1000` = mesmo uid do dono de `data/` no host.
+#
+# O symlink `/data/palace -> .` é recriado na migração dos dados (o binário
+# 3.11.0 não escreve em `/` e o palace precisa ficar na raiz do volume).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mempalace
+  namespace: mempalace
+  labels:
+    app: mempalace
+spec:
+  replicas: 1
+  # Recreate: PVC ReadWriteOnce + SQLite. Dois pods no mesmo volume corrompem
+  # o banco.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: mempalace
+  template:
+    metadata:
+      labels:
+        app: mempalace
+    spec:
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: mempalace
+          image: mempalace:3.11.0
+          # Imagem construída localmente (não existe em registry): importada no
+          # containerd do cluster com `docker save | ctr images import`.
+          # IfNotPresent evita pull de registry a cada restart do pod.
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -m
+            - mempalace.mcp_server
+          args:
+            - --palace
+            - /data/palace
+            - --transport
+            - http
+            - --host
+            - 0.0.0.0
+            - --port
+            - "5001"
+          envFrom:
+            # MEMPALACE_MCP_HTTP_TOKEN, HOME, XDG_CACHE_HOME.
+            # Fora do git: `scripts/create-secrets.sh` (gitignored).
+            - secretRef:
+                name: mempalace-env
+          ports:
+            - name: http
+              containerPort: 5001
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: cache
+              mountPath: /tmp/.cache
+          resources:
+            # Request mínimo: o nó está com o CPU quase todo reservado por
+            # litellm/authentik. O teto real de CPU do pod é a cgroup do
+            # cluster (1 vCPU), não o limite do container.
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          # /healthz é o mesmo endpoint do healthcheck do Compose. O boot
+          # abre o ChromaDB e indexa antes de responder: start_period de 90s.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            failureThreshold: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 90
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: mempalace-data
+        - name: cache
+          emptyDir: {}

@@ -57,6 +57,14 @@ services:
       # para a LAN alcançar o host, mas o banco não deve sair dele. O caminho
       # LAN/tailnet continua sendo dentro do cluster, via Service.
       - "127.0.0.1:5432:30432"
+      # MemPalace MCP (ns mempalace, NodePort 30501). Migrado do Compose do
+      # ~/Projects/infra em 14/12/2026. Loopback e MESMA porta do host de antes:
+      # Hermes, pi e mempalace-ui continuam em http://127.0.0.1:5001/mcp sem
+      # mudar uma linha de config.
+      - "127.0.0.1:5001:30501"
+      # CloakBrowser Manager (ns cloakmanager, NodePort 30808). Mesma lógica:
+      # preserva 127.0.0.1:8080 para os clientes que já existiam no host.
+      - "127.0.0.1:8080:30808"
     restart: unless-stopped
     # Grace period for the ordered shutdown (PID 1 lets the kubelet terminate
     # PVC consumers — postgres/vaultwarden — before stopping containerd).

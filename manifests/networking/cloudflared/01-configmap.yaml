@@ -1,8 +1,13 @@
 # cloudflared — config do túnel Cloudflare `k8s-one` (ns networking).
 #
-# Modelo SPLIT: este túnel serve SÓ hostnames que são apps DO CLUSTER. Os
-# hostnames que são serviços do host (nginx do infra) continuam no túnel do
-# host — o nginx do host escuta só 127.0.0.1:8090 e não é alcançável por pod.
+# MODELO ÚNICO (desde 14/12/2026): este é o ÚNICO túnel da infra. O túnel do
+# host (`51f1d819`, do docker-compose do ~/Projects/infra) foi desativado e o
+# nginx do host foi descontinuado — todo hostname público chega aqui e o
+# HAProxy Ingress resolve por Host. Nenhum origin é um serviço do host.
+#
+# `api.` e `tiles.` passam pelo interceptor do KEDA HTTP Add-on (scale-to-zero);
+# o Ingress desses dois hosts vive no ns `keda` e é o interceptor que escolhe o
+# pod de destino — este túnel continua vendo só o HAProxy.
 #
 # Um único origin: o HAProxy Ingress. O cloudflared NÃO conhece cada app; o
 # Ingress resolve por Host. Assim a borda é da Cloudflare e o roteamento
@@ -29,6 +34,15 @@ data:
       # Authentik público — necessário para completar o fluxo OIDC do n8n
       # externo (o navegador é redirecionado para o issuer authoriz/end-session).
       - hostname: auth.naesquina.com.br
+        service: http://haproxy-kubernetes-ingress.haproxy-controller.svc.cluster.local:80
+      # API NaEsquina — atrás do KEDA (0 réplicas em repouso, acorda no request).
+      - hostname: api.naesquina.com.br
+        service: http://haproxy-kubernetes-ingress.haproxy-controller.svc.cluster.local:80
+      # TileServer GL — também atrás do KEDA (15 min de cooldown).
+      - hostname: tiles.naesquina.com.br
+        service: http://haproxy-kubernetes-ingress.haproxy-controller.svc.cluster.local:80
+      # MemPalace MCP — 1 réplica fixa (dependência síncrona dos agentes).
+      - hostname: mempalace.naesquina.com.br
         service: http://haproxy-kubernetes-ingress.haproxy-controller.svc.cluster.local:80
       # Catch-all: qualquer outro Host num túnel self-managed responde 404.
       - service: http_status:404

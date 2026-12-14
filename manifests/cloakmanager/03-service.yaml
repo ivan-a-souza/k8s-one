@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: cloakmanager
+  namespace: cloakmanager
+spec:
+  # NodePort fixo: o compose do k8s-one publica 127.0.0.1:8080:30808 para
+  # preservar o endpoint que os clientes do host já usam.
+  type: NodePort
+  selector:
+    app: cloakmanager
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: 30808
