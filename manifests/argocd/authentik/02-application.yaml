@@ -47,21 +47,54 @@ spec:
           create: false
         server:
           replicas: 1
+          # Recreate, não RollingUpdate: num nó único o surge de 25% sobe um
+          # segundo server junto do antigo (600m + 600m) e os requests não
+          # cabem nos 3 vCPU de allocatable — a rollout trava com pod Pending.
+          # Mesma escolha já feita no litellm.
+          deploymentStrategy:
+            type: Recreate
           # QoS Guaranteed (2026-12-14): requests == limits em cpu E memoria.
           # Antes era Burstable (256Mi/1024Mi) e, no aperto de memoria do nó,
           # o authentik-server era evictado junto com o resto — o SSO caía e
           # levava Argo CD, LiteLLM e o que estivesse atrás do oauth2-proxy.
           # Guaranteed = último a ser evictado pelo kubelet e pelo OOM killer
           # (oom_score_adj -997) e sem risco de throttling surpresa por burst.
-          # 1Gi cobre o pico observado (~700Mi no login). CPU 400m vs ~45m de
-          # regime: limite de CPU só existe porque Guaranteed exige requests.
+          # 1Gi cobre o pico observado (~700Mi no login). CPU 600m: o container
+          # consume ~50m em regime, mas passou 34s estrangulado em 12min com
+          # limite de 400m (startup do Django) — e throttling de CPU fazia o
+          # healthcheck de 3s estourar. Guaranteed exige requests == limits.
           resources:
             requests:
-              cpu: 400m
+              cpu: 600m
               memory: 1Gi
             limits:
-              cpu: 400m
+              cpu: 600m
               memory: 1Gi
+          # Probes com folga de timeout — mesmo motivo do litellm (incidente
+          # 16/09/2026): neste host os pods dividem CPU com o desktop, e
+          # `timeoutSeconds: 3` vira falso Unhealthy em massa. Com 3s e
+          # failureThreshold 3, o liveness matava o server durante o startup.
+          livenessProbe:
+            failureThreshold: 6
+            periodSeconds: 30
+            timeoutSeconds: 10
+            httpGet:
+              path: /-/health/live/
+              port: http
+          readinessProbe:
+            failureThreshold: 6
+            periodSeconds: 20
+            timeoutSeconds: 10
+            httpGet:
+              path: /-/health/ready/
+              port: http
+          startupProbe:
+            failureThreshold: 60
+            periodSeconds: 10
+            timeoutSeconds: 10
+            httpGet:
+              path: /-/health/live/
+              port: http
           ingress:
             enabled: true
             annotations:
@@ -76,16 +109,41 @@ spec:
                   - authentik.lan
         worker:
           replicas: 1
+          # Ver comentário do server: sem surge num nó único.
+          deploymentStrategy:
+            type: Recreate
           # QoS Guaranteed (ver comentário do server). 768Mi era o limite antigo
           # e o worker roda em ~314Mi; manter requests == limits não muda o teto
           # de memória, só garante que ele não é o primeiro a cair.
+          # CPU 700m: com 400m ele passou 50s estrangulado em 12min (startup +
+          # migrations) e o `ak healthcheck` de 3s estourava -> liveness kill.
           resources:
             requests:
-              cpu: 400m
+              cpu: 700m
               memory: 768Mi
             limits:
-              cpu: 400m
+              cpu: 700m
               memory: 768Mi
+          # `ak healthcheck` é exec e roda DENTRO do pod: com CPU estrangulada
+          # ele estoura fácil. Timeout 10s + 6 falhas em vez de 3s/3 falhas.
+          livenessProbe:
+            failureThreshold: 6
+            periodSeconds: 30
+            timeoutSeconds: 10
+            exec:
+              command: [ak, healthcheck]
+          readinessProbe:
+            failureThreshold: 6
+            periodSeconds: 20
+            timeoutSeconds: 10
+            exec:
+              command: [ak, healthcheck]
+          startupProbe:
+            failureThreshold: 60
+            periodSeconds: 10
+            timeoutSeconds: 10
+            exec:
+              command: [ak, healthcheck]
         additionalObjects:
           - apiVersion: cert-manager.io/v1
             kind: Certificate

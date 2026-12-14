@@ -57,13 +57,14 @@ spec:
         # 1510504Ki") e nunca chegava a responder o /health/readiness.
         # Guaranteed entra no topo da ordem de eviction (só perde para pods de
         # sistema) e recebe oom_score_adj -997. CPU 1 cobre o pico de boot do
-        # Prisma; em regime o proxy usa ~50m.
+        # Prisma; em regime o proxy usa ~50m. 800m (em vez de 1 CPU) deixa
+        # 0.2 vCPU de folga no allocatable para o Job de migrations e afins.
         resources:
           requests:
-            cpu: "1"
+            cpu: 800m
             memory: 2Gi
           limits:
-            cpu: "1"
+            cpu: 800m
             memory: 2Gi
 
         # Banco: a instância PostgreSQL compartilhada do ns data
