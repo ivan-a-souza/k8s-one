@@ -19,7 +19,9 @@ metadata:
   labels:
     app: n8n
 spec:
-  replicas: 1
+  # PARKADO em 2026-12-14 a pedido: 0 réplicas. O PVC (01-pvc.yaml) fica
+  # intacto — é só voltar para 1 para os workflows subirem de novo.
+  replicas: 0
   # Recreate: o diretório /home/node/.n8n é ReadWriteOnce e o nó é único. Com
   # RollingUpdate o maxSurge tentaria subir um segundo pod disputando o mesmo
   # PVC (mesmo raciocínio do postgres e do odoo).
