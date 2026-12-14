@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Coleta de pods "zumbis": pods em fase terminal (Succeeded/Failed) que ficam
+# para trás depois de eviction, rollout ou nó reiniciado. Ver 02-cronjob.yaml.
+resources:
+  - 01-rbac.yaml
+  - 02-cronjob.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: k8s-one
+      app.kubernetes.io/component: ops

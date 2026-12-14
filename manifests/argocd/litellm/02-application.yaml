@@ -319,7 +319,15 @@ spec:
                 - litellm.lan
 
         serviceMonitor:
-          enabled: true
+          # DESLIGADO em 2026-12-14: o kube-prometheus-stack saiu do cluster
+          # (sem CRD monitoring.coreos.com/v1, sem ns monitoring, sem operator)
+          # e o Argo passou a falhar o sync inteiro na DESCOBERTA:
+          #   "failed to discover server resources for group version
+          #    monitoring.coreos.com/v1"
+          # Como o erro acontece antes de aplicar qualquer coisa, a Application
+          # ficava OutOfSync para sempre e nem o Certificate/litellm-tls era
+          # recriado. Religar isto junto com o stack de monitoramento.
+          enabled: false
           # O Prometheus do cluster seleciona ServiceMonitor por
           # matchLabels release=kube-prometheus-stack (namespaceSelector {}),
           # então sem este label o target não é descoberto.

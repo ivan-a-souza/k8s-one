@@ -13,3 +13,6 @@ resources:
   - headlamp
   - argocd
   - kt-connect
+  # Coleta de pods zumbis (CronJob a cada 15 min, ns ops). Não é "built-in":
+  # é ferramenta de operação, e por isso vive aqui e não no boot.
+  - pod-gc
