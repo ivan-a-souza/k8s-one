@@ -39,6 +39,15 @@ spec:
       initContainers:
         - name: dns-overrides
           image: mikefarah/yq:4.54.1
+          # Guaranteed exige requests == limits em TODOS os containers do pod,
+          # inclusive initContainers — sem isto o pod fica Burstable.
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 50m
+              memory: 64Mi
           command:
             - sh
             - -c
@@ -110,12 +119,20 @@ spec:
             - name: work
               mountPath: /opt/adguardhome/work
           resources:
+            # QoS Guaranteed com o MÍNIMO VIÁVEL (2026-12-14). O AdGuard é o
+            # DNS de tudo (rewrites *.lan dos serviços): se for evictado, meio
+            # cluster não resolve nome. Com Guaranteed ele é o último a cair
+            # (oom_score_adj -997).
+            # Números medidos no cgroup em 28 dias de uptime:
+            #   mem.peak = 107Mi (por isso 128Mi, ~20% de folga)
+            #   cpu uso total = 80s em 28d (~0.03m de média) — 100m é folga
+            #     de sobra para o regime; só o reload de blocklist dá picos.
             requests:
-              cpu: 50m
-              memory: 64Mi
+              cpu: 100m
+              memory: 128Mi
             limits:
-              cpu: 250m
-              memory: 256Mi
+              cpu: 100m
+              memory: 128Mi
           readinessProbe:
             tcpSocket:
               port: 53
