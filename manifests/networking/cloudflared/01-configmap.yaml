@@ -41,8 +41,7 @@ data:
       # TileServer GL — também atrás do KEDA (15 min de cooldown).
       - hostname: tiles.naesquina.com.br
         service: http://haproxy-kubernetes-ingress.haproxy-controller.svc.cluster.local:80
-      # MemPalace MCP — 1 réplica fixa (dependência síncrona dos agentes).
-      - hostname: mempalace.naesquina.com.br
-        service: http://haproxy-kubernetes-ingress.haproxy-controller.svc.cluster.local:80
+      # MemPalace NÃO entra aqui de propósito: o MCP nunca pode ter exposição
+      # pública (só 127.0.0.1:5001 no host e mempalace.lan na LAN).
       # Catch-all: qualquer outro Host num túnel self-managed responde 404.
       - service: http_status:404
