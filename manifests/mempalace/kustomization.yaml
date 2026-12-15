@@ -9,3 +9,5 @@ resources:
   - 03-service.yaml
   - 04-certificate.yaml
   - 05-ingress.yaml
+  - 06-certificate-public.yaml
+  - 07-ingress-public.yaml

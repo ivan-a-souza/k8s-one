@@ -1,0 +1,16 @@
+# Certificado do hostname público do MCP (mesmo padrão do n8n/auth): o TLS de
+# fora é da Cloudflare, mas o HAProxy :443 precisa de um cert para o caminho
+# interno (LAN/tailnet), então o nome entra na CA do mkcert.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: mempalace-public-tls
+  namespace: mempalace
+spec:
+  secretName: mempalace-public-tls
+  issuerRef:
+    name: local-ca
+    kind: ClusterIssuer
+  commonName: mempalace.naesquina.com.br
+  dnsNames:
+    - mempalace.naesquina.com.br
